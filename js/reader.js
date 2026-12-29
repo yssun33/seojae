@@ -137,7 +137,7 @@ async function drawText(g) {
     ss.forEach((s, j) => {
       if (s.k === 'h' || s.k === 'n') return; const span = `<span class="s" data-p="${p}" data-s="${j}">${esc(s.t)}</span>`;
       if (s.k === 'f') { if (s.n || !fn.length) fn.push(''); fn[fn.length - 1] += span + ' '; return; }      // 각주는 문단이 끝난 뒤에 모아 보여 준다
-      const T = s.h ? 'h3' : 'p', on = open === 'p' && T === 'p' && (first ? !/[.!?…。]["'”’)」』]*$/.test(tail) : !s.n);
+      const T = s.h === 2 ? 'h4' : s.h ? 'h3' : 'p', on = open === 'p' && T === 'p' && (first ? !/[.!?…。]["'”’)」』]*$/.test(tail) : !s.n);
       if (first) h += on ? seam(tail, s.t, te) + pm : '';
       if (!on) { h += shutP() + (first ? pm : '') + `<${T}>`; open = T; } else if (!first) h += ' ';
       first = false; tail = s.t; te = s.e; h += span;

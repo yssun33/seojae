@@ -1,7 +1,7 @@
-// PDF·TXT에서 문장을 꺼낸다. 쪽마다 [{t:문장, r:[[x,y,w,h]...] (쪽 크기의 1/1000), k:종류, h:제목, n:새 문단}]
+// PDF·TXT에서 문장을 꺼낸다. 쪽마다 [{t:문장, r:[[x,y,w,h]...] (쪽 크기의 1/1000), k:종류, h:제목(2는 소제목), n:새 문단}]
 // 종류 k: 'h' 머리말·꼬리말, 'n' 쪽 번호, 'f' 각주, 'r' 참고문헌
 import {idb, get, list, put, remove, pushOcr, pullOcr} from './store.js';
-const V = 2, url = p => new URL('../vendor/' + p, import.meta.url).href;
+const V = 3, url = p => new URL('../vendor/' + p, import.meta.url).href;
 const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let lib; const packs = {};
 const pack = n => packs[n] ||= fetch(url(n)).then(r => r.json());
@@ -93,7 +93,7 @@ export class Text {
         if (l && !l.big && /^\s*(\d{1,3}\)?|[*†‡]+)\s*$/.test(l.t) && l.sz < sz * .8 && y - l.y * H > sz * .12) { l.mark = l.t.trim(); l.y = y / H; l.sz = sz; }
         if (!l || Math.abs(y - l.y * H) > Math.max(sz, l.sz) * .5 || gap > sz * 6 || gap < -sz * 2) { l = {t: '', x: [], y: y / H, sz, x0: x / W, x1: x / W}; L.push(l); }
         else if (gap > sz * .18 && !/\s$/.test(l.t)) { l.t += ' '; l.x.push(l.x1); }
-        const s = it.str.normalize('NFC');
+        const s = it.str.normalize('NFC'), ko = (s.match(/[가-힣]/g) || []).length; if (ko) (l.fs ||= {})[it.fontName] = (l.fs[it.fontName] || 0) + ko;
         for (let i = 0; i < s.length; i++) { l.t += s[i]; l.x.push((x + w * i / s.length) / W); }
         l.x1 = Math.max(l.x1, (x + w) / W); if (sz > l.sz && s.length > 1) l.sz = sz;
       } else if (it.str && l && Math.abs(y - l.y * H) < l.sz * .5 && !/\s$/.test(l.t)) { l.t += ' '; l.x.push(l.x1); }
@@ -138,7 +138,7 @@ export class Text {
     if (this.txt) { const s = this.txt[p - 1].flatMap(t => sentences(t).map(([a, b], i) => ({t: t.slice(a, b), r: [], n: i ? 0 : 1, h: CH.test(t) ? 1 : 0}))); this.mem.set(p, s); return s; }
     const id = `${this.id}:${p}`, c = await idb.get('text', id);
     if (c?.v === V) return this.keep(p, pic(c.s, c.pic));
-    const typed = await this.typed(); if (c?.o && !typed) return this.keep(p, c.s);        // 예전에 읽어 낸 스캔본은 그대로 쓴다
+    const typed = await this.typed(); if (c?.o && (!typed || c.v >= 2)) return this.keep(p, pic(c.s, c.pic));        // 예전에 읽어 낸 스캔본은 그대로 쓴다
     const L = await this.lines(p).catch(() => null); let s;
     if (!L) { s = pic([], 1); this.mem.set(p, s); return s; }      // 깨진 쪽
     if (L.scan && typed) {
@@ -158,6 +158,12 @@ export class Text {
     const norm = s => s.replace(/[\d\s\-–—|·.]/g, '').slice(0, 40);
     const sizes = {}; for (const l of [...near.flat(), ...L]) { const k = Math.round(l.sz * 500); sizes[k] = (sizes[k] || 0) + l.t.length; }
     const body = +Object.entries(sizes).sort((a, b) => b[1] - a[1])[0]?.[0] / 500 || .015;
+    // 소제목을 가려낼 기준: 본문의 정확한 크기, 글꼴, 줄 사이
+    const all = [...near.flat(), ...L], top = o => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0], fonts = {}, font = l => l.fs && top(l.fs);
+    const bd = median(all.filter(l => Math.round(l.sz * 500) === Math.round(body * 500)).flatMap(l => Array(Math.ceil(l.t.length / 8)).fill(l.sz))) || body;
+    for (const l of all) if (Math.abs(l.sz - bd) < bd * .03) for (const f in l.fs) fonts[f] = (fonts[f] || 0) + l.fs[f];
+    const bf = top(fonts), pitch = median(L.slice(1).map((l, i) => l.y - L[i].y).filter(d => d > bd * .9 && d < bd * 3)) || bd * 1.8;
+    const sized = l => !ocr && l.sz > bd * 1.045, faced = l => !ocr && bf && font(l) && font(l) !== bf, stop = t => /[.!?…。]["'”’)」』]*$/.test(t);
     const edge = l => l.y < .11 || l.y > .89;
     const rep = new Set(near.flatMap(q => q.filter(edge).map(l => norm(l.t))).filter(Boolean));
     const bare = m => m && m.replace(')', ''), refs = new Set(L.flatMap(l => l.ref || []).map(bare)), no = l => bare(l.mark || l.t.match(/^\s*(\d{1,3}\)?|[*†‡]+)(?=[.\s])/)?.[1]);
@@ -208,19 +214,30 @@ export class Text {
       const big = !ocr ? l.sz > body * 1.18 : l.sz > body * 1.5, k = l.k || '';
       const col = L.filter(q => !q.k && Math.abs(q.x0 - l.x0) < .12), x0 = Math.min(...col.map(q => q.x0), l.x0), x1 = Math.max(...col.map(q => q.x1), l.x1);
       const brk = !cur || cur.k !== k || cur.big !== big || k === 'h' || k === 'n' || (l.x0 - x0 > l.sz * .6 && Math.abs(l.x0 - pre.x0) > l.sz * .5)
-        || pre.x1 < x1 - (x1 - x0) * .14 && l.y > pre.y || (l.y - pre.y > Math.max(l.sz, pre.sz) * 2.6) || (k === 'f' && l.mark) || (k === 'f' && /^(\d{1,3}[).\s]|[*†‡※])/.test(l.t));
-      if (brk) P.push(cur = {t: '', c: [], k, big});
+        || pre.x1 < x1 - (x1 - x0) * .14 && l.y > pre.y || (l.y - pre.y > Math.max(l.sz, pre.sz) * 2.6) || !k && l.y - pre.y > pitch * 1.3 && stop(pre.t) || !k && sized(l) !== sized(pre) && (sized(pre) || stop(pre.t)) || (k === 'f' && l.mark) || (k === 'f' && /^(\d{1,3}[).\s]|[*†‡※])/.test(l.t));
+      if (brk) P.push(cur = {t: '', c: [], k, big, ls: [], w: x1 - x0, x0, gap: pre ? l.y - pre.y : 0}); cur.ls.push(l);
       if (cur.t) { const g = glue(cur.t, l.t, pre.sp); if (g === null) { cur.t = cur.t.slice(0, -1); cur.c.pop(); } else if (g) { cur.t += ' '; cur.c.push(null); } }
       const li = L.indexOf(l), xs = l.x;
       for (let i = 0; i < l.t.length; i++) { cur.t += l.t[i]; cur.c.push([li, xs[i], xs[i + 1] ?? l.x1]); }
       pre = l;
     }
+    // 소제목: 짧고 마침표가 없는 한두 줄. 크기나 글꼴이 다르거나, 끝난 문단과 긴 문단 사이에 홀로 있을 때
+    const B = P.filter(q => !q.k), look = q => q.ls.every(sized) ? 2 : q.ls.every(faced) ? 1 : 0;
+    const sub = (q, i) => {
+      const t = q.t.trim(), a = B[i - 1], b = B[i + 1], v = look(q), l = q.ls[0];
+      if (q.big || q.ls.length > 2 || t.length < 2 || t.length > 60 || !/[가-힣A-Za-z]{2}/.test(t) || /[.,;:…。]["'”’)」』]*$/.test(t) || /^([(\[<“"‘'—–\-•·▪■□○●※*→]|(그림|표|사진|도표)\s*\d)/.test(t)) return 0;
+      if (v) return v;
+      if (ocr || !a || !b || q.ls.length > 1 || t.length > 40 || /[?!]["'”’)」』]*$/.test(t) && q.gap < pitch * 1.15) return 0;
+      const mid = Math.abs((l.x0 + l.x1) / 2 - (q.x0 + q.w / 2)) < q.w * .06;
+      return l.x1 - l.x0 < q.w * .7 && (l.x0 - q.x0 < q.w * .2 || mid) && (stop(a.t) || a.big) && b.t.length > 40 && !b.big ? 1 : 0;
+    };
+    const hs = B.map(sub); hs.forEach((v, i) => { let a = i, z = i; while (hs[a - 1]) a--; while (hs[z + 1]) z++; if (v && (z - a < 2 || v === 2 && z - a < 4)) B[i].sub = 1; });      // 여럿이 잇따르면 목록이나 시다
     const out = [], m = v => Math.round(v * 1000);
     for (const q of P) sentences(q.t).forEach(([a, b], i) => {
       const box = {};
       for (const c of q.c.slice(a, b)) if (c) { const o = box[c[0]] ||= [c[1], c[2]]; o[0] = Math.min(o[0], c[1]); o[1] = Math.max(o[1], c[2]); }
       const s = {t: q.t.slice(a, b).replace(/\s+/g, ' ').trim(), r: Object.entries(box).map(([li, [x, z]]) => [m(x), m(L[li].y0), m(z - x), m(L[li].h)])};
-      if (!s.t) return; if (!i) s.n = 1; if (q.k) s.k = q.k; if (q.big && q.t.length < 80) s.h = 1; out.push(s);
+      if (!s.t) return; if (!i) s.n = 1; if (q.k) s.k = q.k; if (q.big && q.t.length < 80) s.h = 1; else if (q.sub) s.h = 2; out.push(s);
     });
     const lb = L.filter(l => !l.k).at(-1), ls = out.filter(s => !s.k).at(-1); if (anySp && lb && ls) ls.e = lb.sp ? 1 : 0;
     return out;
