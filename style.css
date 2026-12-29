@@ -75,3 +75,13 @@ body.reading>#toast{bottom:calc(172px + env(safe-area-inset-bottom,0px))}
 #pen{position:absolute;z-index:4;left:50%;translate:-50% 0;bottom:calc(150px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:2px;padding:6px 8px;border-radius:28px;background:#1c1613;color:#fff;box-shadow:0 6px 24px #0007;white-space:nowrap}#pen[hidden]{display:none}#pen.up{bottom:auto;top:calc(64px + env(safe-area-inset-top,0px))}#pen .pens{display:flex;gap:4px;margin:0}#reader #pen .pens button{width:36px;height:44px;min-height:44px;padding:0;border:0;background-clip:content-box;border-radius:22px}#reader #pen>button{padding:8px 9px;color:#fff}
 .cols .fn,.flow .fn{text-align:left}
 #reader #pen .c0{background-color:#ffe066}#reader #pen .c1{background-color:#ffb3c7}#reader #pen .c2{background-color:#a9dcff}#reader #pen .c3{background-color:#c0eb8f}#reader #pen .pens button{width:36px;height:36px;min-height:36px;margin:4px 2px;border-radius:18px;border:3px solid #1c1613;outline:0}#reader #pen .pens [aria-pressed=true]{outline:2px solid #fff}
+
+/* PC: 마우스가 있는 넓은 화면 */
+.side{display:none}.keys{margin:10px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 20px;font-size:15px}.keys div{display:flex;gap:12px}.keys dt{flex:0 0 92px;font-weight:600}.keys dd{margin:0;color:var(--soft)}
+body.drag::after{content:"여기에 놓으면 책장에 꽂힙니다";position:fixed;inset:14px;z-index:40;display:grid;place-content:center;font-size:24px;font-weight:600;background:#140d0ae0;border:2px dashed var(--red);border-radius:22px;pointer-events:none}
+@media(hover:hover) and (pointer:fine){.m-text .s{cursor:pointer}.b:hover,.chip:hover{filter:brightness(1.18)}#tabs a:hover{color:var(--ink)}}
+@media(hover:hover) and (pointer:fine) and (min-width:900px){
+#app{padding-bottom:0}#tabs{inset:14px auto auto 50%;translate:-50% 0;padding:4px;border:1px solid #46362e;border-radius:26px;background:#1a120ef0}#tabs a{display:flex;align-items:center;gap:8px;flex:none;padding:8px 20px;border-radius:22px;font-size:15px}#tabs svg{width:21px;height:21px}#tabs [aria-current]{background:#fff1}
+.hero{min-height:min(48vh,440px);gap:40px}.shelf{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:34px 26px}#toast{bottom:32px}
+#reader .side{position:absolute;z-index:1;left:12px;top:calc(50% - 70px);width:52px;height:64px;padding:0;display:none;place-items:center;color:var(--pi);opacity:.45}#reader .side.r{left:auto;right:12px}#reader.f-flip .side{display:grid}#reader .side:hover{opacity:1;background:#8883}.side svg{width:30px;height:30px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.f-scroll #view{scrollbar-gutter:stable}}

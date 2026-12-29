@@ -61,7 +61,7 @@ function hero() {
   const any = list('book:').length;
   return `<section class="hero"><header><h1>서재</h1>${goal}</header><div class="desk">${b ? `<button class="cv cur" data-book="${b.id}" aria-label="${esc(b.title)} 정보">${cover(b)}</button>
 <div class="say"><p>읽던 책</p><h2>${esc(b.title)}</h2>${b.author ? `<p>${esc(b.author)}</p>` : ''}<div class="bar" style="--w:${pct(b)}%"></div><p class="pg">${get('pos:' + b.id)?.p || 1}쪽 / ${b.pages}쪽</p><div class="row"><button class="b p" data-read="${b.id}">이어 읽기</button><button class="b" data-hear="${b.id}">듣기</button></div></div>`
-    : `<div class="say"><h2>${any ? '어떤 책부터 읽을까요?' : '첫 책을 들여놓을까요?'}</h2><p>${any ? '아래 책장에서 한 권 골라 펼쳐 보세요.' : '핸드폰이나 태블릿에 있는 PDF, TXT 파일을 고르면 책장에 꽂힙니다.'}</p>${any ? '' : '<div class="row"><button class="b p" data-add>책 넣기</button></div>'}</div>`}</div></section>`;
+    : `<div class="say"><h2>${any ? '어떤 책부터 읽을까요?' : '첫 책을 들여놓을까요?'}</h2><p>${any ? '아래 책장에서 한 권 골라 펼쳐 보세요.' : '이 기기에 있는 PDF, TXT 파일을 고르면 책장에 꽂힙니다. PC에서는 파일을 끌어다 놓아도 돼요.'}</p>${any ? '' : '<div class="row"><button class="b p" data-add>책 넣기</button></div>'}</div>`}</div></section>`;
 }
 function shelfView() {
   const all = list('book:'), sh = shelves();
@@ -106,7 +106,7 @@ function setupView() {
       : inClaude ? '<p>지금 화면에서는 온라인 저장소를 쓸 수 없어요. 기록은 이 기기에 저장됩니다.</p>' : `<p>본인의 비공개 GitHub 저장소를 책 보관함으로 씁니다. 무료이고, 기기마다 한 번만 연결하면 됩니다.</p><label>저장소 이름<input id="ghr" placeholder="아이디/seojae-data" autocapitalize="off" autocomplete="off" spellcheck="false"></label><label>동기화 열쇠<input id="ght" type="password" placeholder="github_pat_…" autocomplete="off"></label><button class="b p" data-link>연결하기</button><details><summary>연결 방법</summary><ol><li>GitHub에서 <b>seojae-data</b>라는 저장소를 비공개(Private)로 만들고 README를 하나 넣습니다.</li><li>Settings, Developer settings, Personal access tokens, Fine-grained tokens에서 새 열쇠를 만듭니다.</li><li>Only select repositories에서 seojae-data만 고르고, Contents 권한을 Read and write로 바꿉니다.</li><li>만들어진 열쇠를 위 칸에 붙여 넣습니다. 열쇠는 이 기기에만 저장됩니다.</li></ol></details>`}
 ${miss.length ? `<p>옮기지 못한 책이 ${miss.length}권 있어요.</p><button class="b" data-refile>다시 시도하기</button>` : ''}</div>
 <div class="card"><h2>백업</h2><p>책 목록, 읽던 곳, 형광펜, 느낀점을 파일로 저장합니다. 책 파일은 들어 있지 않아요.</p><div class="row"><button class="b" data-export>백업 저장</button><button class="b" data-import>백업 불러오기</button></div></div>
-<div class="card"><h2>듣기에 대해</h2><p>기기에 들어 있는 한국어 목소리로 읽습니다. 화면이 꺼지면 소리가 멈출 수 있어서, 듣는 동안에는 화면을 켜 둡니다. 잠들기 전에는 보기 설정에서 밤 배경을 골라 주세요.</p><p>목소리가 어색하면 기기 설정에서 한국어 고품질 음성을 내려받을 수 있어요. 아이패드는 손쉬운 사용의 콘텐츠 말하기, 갤럭시는 글자 읽어주기 설정에 있습니다.</p></div></section>`;
+<div class="card"><h2>듣기에 대해</h2><p>기기에 들어 있는 한국어 목소리로 읽습니다. 화면이 꺼지면 소리가 멈출 수 있어서, 듣는 동안에는 화면을 켜 둡니다. 잠들기 전에는 보기 설정에서 밤 배경을 골라 주세요.</p><p>목소리가 어색하면 기기 설정에서 한국어 고품질 음성을 내려받을 수 있어요. 아이패드는 손쉬운 사용의 콘텐츠 말하기, 갤럭시는 글자 읽어주기 설정, 윈도우 PC는 시간 및 언어 설정의 음성에 있습니다.</p></div></section>`;
 }
 
 /* ---------- 화면 바꾸기 ---------- */
@@ -218,7 +218,8 @@ document.addEventListener('click', async e => {
   else if ('import' in d) { const p = $('#pickjson'); p.value = ''; p.onchange = async () => { try { toast(`기록 ${await importAll(await p.files[0].text())}개를 불러왔어요`); render(); } catch (x) { toast(x instanceof SyntaxError ? '서재 백업 파일이 아니에요' : x.message); } }; p.click(); }
 });
 $('#pick').onchange = e => { if ($('#sheet').open) closeSheet(); addFiles([...e.target.files]); };
-addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer?.files.length && !isReading()) addFiles([...e.dataTransfer.files]); });
+let dg; addEventListener('dragover', e => { e.preventDefault(); if (isReading() || !e.dataTransfer?.types.includes('Files')) return; document.body.classList.add('drag'); clearTimeout(dg); dg = setTimeout(() => document.body.classList.remove('drag'), 250); });
+addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer?.files.length && !isReading()) addFiles([...e.dataTransfer.files]); });
 const turnTab = () => { if (tab() !== shown && !isReading()) { render(); scrollTo(0, 0); } };
 addEventListener('hashchange', turnTab); addEventListener('popstate', turnTab);
 // 기록·설정에서 뒤로 가면 언제나 책장이다
