@@ -106,15 +106,16 @@ function setupView() {
       : inClaude ? '<p>지금 화면에서는 온라인 저장소를 쓸 수 없어요. 기록은 이 기기에 저장됩니다.</p>' : `<p>본인의 비공개 GitHub 저장소를 책 보관함으로 씁니다. 무료이고, 기기마다 한 번만 연결하면 됩니다.</p><label>저장소 이름<input id="ghr" placeholder="아이디/seojae-data" autocapitalize="off" autocomplete="off" spellcheck="false"></label><label>동기화 열쇠<input id="ght" type="password" placeholder="github_pat_…" autocomplete="off"></label><button class="b p" data-link>연결하기</button><details><summary>연결 방법</summary><ol><li>GitHub에서 <b>seojae-data</b>라는 저장소를 비공개(Private)로 만들고 README를 하나 넣습니다.</li><li>Settings, Developer settings, Personal access tokens, Fine-grained tokens에서 새 열쇠를 만듭니다.</li><li>Only select repositories에서 seojae-data만 고르고, Contents 권한을 Read and write로 바꿉니다.</li><li>만들어진 열쇠를 위 칸에 붙여 넣습니다. 열쇠는 이 기기에만 저장됩니다.</li></ol></details>`}
 ${miss.length ? `<p>옮기지 못한 책이 ${miss.length}권 있어요.</p><button class="b" data-refile>다시 시도하기</button>` : ''}</div>
 <div class="card"><h2>백업</h2><p>책 목록, 읽던 곳, 형광펜, 느낀점을 파일로 저장합니다. 책 파일은 들어 있지 않아요.</p><div class="row"><button class="b" data-export>백업 저장</button><button class="b" data-import>백업 불러오기</button></div></div>
-<div class="card"><h2>듣기에 대해</h2><p>기기에 들어 있는 한국어 목소리로 읽습니다. 화면이 꺼지면 소리가 멈출 수 있어서, 듣는 동안에는 화면을 켜 둡니다. 운전 중이거나 잠들기 전에는 듣기 화면의 ‘어둡게’를 눌러 주세요.</p><p>목소리가 어색하면 기기 설정에서 한국어 고품질 음성을 내려받을 수 있어요. 아이패드는 손쉬운 사용의 콘텐츠 말하기, 갤럭시는 글자 읽어주기 설정에 있습니다.</p></div></section>`;
+<div class="card"><h2>듣기에 대해</h2><p>기기에 들어 있는 한국어 목소리로 읽습니다. 화면이 꺼지면 소리가 멈출 수 있어서, 듣는 동안에는 화면을 켜 둡니다. 잠들기 전에는 보기 설정에서 밤 배경을 골라 주세요.</p><p>목소리가 어색하면 기기 설정에서 한국어 고품질 음성을 내려받을 수 있어요. 아이패드는 손쉬운 사용의 콘텐츠 말하기, 갤럭시는 글자 읽어주기 설정에 있습니다.</p></div></section>`;
 }
 
 /* ---------- 화면 바꾸기 ---------- */
+let shown;
 const tab = () => ({log: 'log', setup: 'setup'}[location.hash.slice(1)] || 'shelf');
 function render() {
   if (isReading()) return;
   const a = document.activeElement; if (a?.matches?.('#ghr,#ght')) return;
-  const t = tab(), x = $('.chips')?.scrollLeft; $('#main').innerHTML = {shelf: shelfView, log: logView, setup: setupView}[t](); if (x && $('.chips')) $('.chips').scrollLeft = x;
+  const t = shown = tab(), x = $('.chips')?.scrollLeft; $('#main').innerHTML = {shelf: shelfView, log: logView, setup: setupView}[t](); if (x && $('.chips')) $('.chips').scrollLeft = x;
   $$('#tabs a').forEach(e => e.dataset.t === t ? e.setAttribute('aria-current', 'page') : e.removeAttribute('aria-current'));
 }
 let rt; const later = () => { clearTimeout(rt); rt = setTimeout(render, 150); };
@@ -218,7 +219,14 @@ document.addEventListener('click', async e => {
 });
 $('#pick').onchange = e => { if ($('#sheet').open) closeSheet(); addFiles([...e.target.files]); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer?.files.length && !isReading()) addFiles([...e.dataTransfer.files]); });
-addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+const turnTab = () => { if (tab() !== shown && !isReading()) { render(); scrollTo(0, 0); } };
+addEventListener('hashchange', turnTab); addEventListener('popstate', turnTab);
+// 기록·설정에서 뒤로 가면 언제나 책장이다
+$('#tabs').addEventListener('click', e => {
+  const a = e.target.closest('a'); if (!a) return; e.preventDefault(); const t = a.dataset.t; if (t === tab()) return;
+  if (t === 'shelf' && history.state?.t) return history.back();
+  history[tab() === 'shelf' ? 'pushState' : 'replaceState'](t === 'shelf' ? null : {t: 1}, '', '#' + t); turnTab();
+});
 addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
 on('remote', later); on('files', id => { later(); if (id) fixCovers(); }); on('sync', () => { if (tab() === 'setup') later(); });
 

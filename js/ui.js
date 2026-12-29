@@ -15,13 +15,13 @@ export function toast(msg, act, fn) {
 export function sheet(html, {wide, onclose} = {}) {
   const d = $('#sheet'); if ($('#toast', d)) document.body.append($('#toast'));
   d.className = wide ? 'wide' : ''; d.innerHTML = `<div class="in"><button class="x" data-close aria-label="닫기">닫기</button>${html}</div>`;
-  if (!d.open) d.showModal(); d.scrollTop = 0; d._c = onclose; return d;
+  if (!d.open) d.showModal(); settle(); d.scrollTop = 0; d._c = onclose; return d;
 }
 export const closeSheet = () => $('#sheet').close();
 {
   const d = $('#sheet');
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
-  d.addEventListener('close', () => { document.body.append($('#toast')); const f = d._c; d._c = null; f?.(); });
+  d.addEventListener('close', () => { document.body.append($('#toast')); const f = d._c; d._c = null; f?.(); settle(); });
 }
 export async function ask(title, body, yes) {
   return new Promise(ok => { let r = false; const d = sheet(`<h2>${esc(title)}</h2><p>${esc(body)}</p><div class="row"><button class="b" data-close>취소</button><button class="b p" id="yes">${esc(yes)}</button></div>`, {onclose: () => ok(r)}); $('#yes', d).onclick = () => { r = true; d.close(); }; });
@@ -37,3 +37,23 @@ export async function copy(t) {
   try { await navigator.clipboard.writeText(t); toast('복사했어요'); }
   catch { sheet(`<h2>아래 글을 길게 눌러 복사해 주세요</h2><textarea rows="12" readonly>${esc(t)}</textarea>`); }
 }
+
+/* ---------- 뒤로 가기: 창이 열려 있으면 창을, 책이 펼쳐져 있으면 책을 닫는다 ----------
+   열린 겹의 수만큼 방문 기록을 쌓아 두고, 둘이 어긋나면 한 번에 하나씩 맞춘다. */
+let shut = null, wait = 0, st;
+const depth = () => (shut ? 1 : 0) + ($('#sheet').open ? 1 : 0), at = () => history.state?.l || 0;
+export const readerLayer = f => { shut = f; settle(); };
+function settle() {
+  clearTimeout(st); st = setTimeout(() => {
+    if (Date.now() < wait) return settle();
+    const w = depth(), h = at();
+    if (w > h) { history.pushState({l: h + 1}, ''); settle(); }
+    else if (w < h) { wait = Date.now() + 800; history.go(w - h); }
+  }, 30);
+}
+addEventListener('popstate', () => {
+  if (wait) { wait = 0; settle(); return; }
+  if (depth() > at()) { if ($('#sheet').open) $('#sheet').close(); else shut?.(); }
+  settle();
+});
+settle();

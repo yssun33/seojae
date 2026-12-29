@@ -1,7 +1,7 @@
 import {get, list, put, remove, on, idb, fileBlob, local, device, flush, pull} from './store.js';
-import {openPdf, decodeTxt, splitTxt, Text, CH} from './text.js';
+import {openPdf, decodeTxt, splitTxt, Text, CH, seam} from './text.js';
 import * as voice from './voice.js';
-import {$, $$, esc, today, toast, sheet, closeSheet, copy} from './ui.js';
+import {$, $$, esc, today, toast, sheet, closeSheet, copy, readerLayer} from './ui.js';
 
 const root = $('#reader'), SEG = 8, HL = ['노랑', '분홍', '하늘', '연두'];
 const DEF = {mode: 'page', flow: 'flip', size: 19, lh: 1.9, font: 'batang', bg: 'white', spread: true, rate: 1, skip: {n: 1, h: 1, f: 1, r: 1}};
@@ -14,13 +14,13 @@ export async function openReader(id, cb = {}) {
   if (O) await close();
   const book = get('book:' + id), pos = get('pos:' + id);
   const me = O = {id, book, cb, p: cb.p || pos?.p || 1, s: cb.s ?? pos?.s ?? 0, zoom: 1, playing: false, mode: book.type === 'txt' ? 'text' : local.get('mode:' + id, S.mode), last: Date.now(), n: book.pages, toc: null};
-  document.body.classList.add('reading'); root.hidden = false; root.className = 'bg-' + S.bg;
+  document.body.classList.add('reading'); readerLayer(close); root.hidden = false; root.className = 'bg-' + S.bg;
   root.innerHTML = `<header class="rb"><button data-a="close">닫기</button><span class="rt">${esc(book.title)}</span><button data-a="mark" aria-label="책갈피"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-5-6 5z"/></svg></button></header>
-<div id="view" tabindex="0"></div><div id="note"></div>
+<div id="view" tabindex="0"></div><div id="note"></div><div id="pen" role="group" aria-label="형광펜" hidden></div>
 <footer class="rf"><div class="pr"><input type="range" id="sl" min="1" max="${book.pages}" value="${me.p}" aria-label="쪽 이동"><output id="pn"></output></div>
 <div class="tools">${book.type === 'pdf' ? '<button data-a="mode"></button>' : ''}<button data-a="toc">목차</button><button data-a="hear" class="p">듣기</button><button data-a="look">보기 설정</button><button data-a="review">느낀점</button></div>
-<div class="player"><div class="row"><button data-a="prev">이전 문장</button><button data-a="play" class="p">멈춤</button><button data-a="next">다음 문장</button></div><div class="row"><button data-a="rate"></button><button data-a="timer">타이머</button><button data-a="voice">목소리</button><button data-a="dim">어둡게</button><button data-a="stop">듣기 끝</button></div></div></footer>
-<div id="dim" hidden><p id="dt"></p><p id="ds"></p><div><button data-a="prev">이전</button><button data-a="play">멈춤</button><button data-a="next">다음</button></div><button data-a="undim">밝게 돌아가기</button></div>`;
+<div class="player"><div class="row"><button data-a="prev">이전 문장</button><button data-a="play" class="p">멈춤</button><button data-a="next">다음 문장</button></div><div class="row"><button data-a="rate"></button><button data-a="timer">타이머</button><button data-a="voice">목소리</button><button data-a="look">보기 설정</button><button data-a="stop">듣기 끝</button></div></div></footer>
+`;
   $('#view').innerHTML = '<p class="boot">책을 펼치는 중…</p>';
   try {
     const buf = await (await fileBlob(id)).arrayBuffer(); if (O !== me) return;
@@ -28,11 +28,11 @@ export async function openReader(id, cb = {}) {
     if (O !== me) { me.pdf?.destroy(); return; }
     me.n = me.pdf ? me.pdf.numPages : me.txt.length; me.text = new Text(book, me.pdf, me.txt); me.p = Math.min(me.p, me.n);
   } catch (e) { $('#view').innerHTML = `<p class="boot">${esc(e.message)}</p>`; return; }
-  await draw(); wake(); outline(); if (!local.get('hint')) { toast('문장을 길게 누르면 밑줄과 메모를 남길 수 있어요'); local.set('hint', 1); }
+  await draw(); wake(); outline(); if (!local.get('hint2')) { toast('문장을 누르면 형광펜이 칠해져요. 빈 곳을 누르면 메뉴가 숨어요.'); local.set('hint2', 1); }
   if (cb.hear) play();
 }
 export async function close() {
-  const o = O; if (!o) return; stopPlay(); tick(); savePos(true); O = null; clearInterval(o.warm);
+  const o = O; if (!o) return; stopPlay(); tick(); savePos(true); O = null; readerLayer(null);
   root.hidden = true; root.innerHTML = ''; document.body.classList.remove('reading'); lock?.release().catch(() => {}); lock = null;
   o.pdf?.destroy(); o.cb.onclose?.();
 }
@@ -73,7 +73,7 @@ on('remote', ks => {
 const spread = () => S.spread && innerWidth > innerHeight && innerWidth >= 900;
 let gen = 0, io;
 async function draw() {
-  const o = O; if (!o?.text) return; const g = ++gen; io?.disconnect(); io = null;
+  const o = O; if (!o?.text) return; const g = ++gen; io?.disconnect(); io = null; penOff();
   root.className = `bg-${S.bg} m-${o.mode} f-${S.flow} ${o.bars === false ? 'nobar' : ''} ${o.listen ? 'listen' : ''}`;
   if ($('[data-a=mode]')) $('[data-a=mode]').textContent = o.mode === 'page' ? '글자로 보기' : '원본 보기';
   $('[data-a=rate]').textContent = S.rate + '배'; $('#note').innerHTML = '';
@@ -120,21 +120,35 @@ async function paint(only) {                             // 형광펜과 읽는 
     if (O === o) $('.ov', b).innerHTML = hs.map(h => bx(t?.[h.s], 'c' + (+h.c || 0) + (h.memo ? ' memo' : ''))).join('') + (now ? t.slice(o.now.s, o.now.e + 1).map(s => bx(s, 'now')).join('') : '');
   }
 }
+async function figures(g) {                              // 그림뿐인 쪽은 그림 그대로
+  const V = $('#view'); for (const f of $$('.fig', V)) { await canvas(+f.dataset.p, f.clientWidth || 300, f, g).catch(() => {}); if (g !== gen) return; }
+}
 async function drawText(g) {
   const o = O, V = $('#view'), a = Math.floor((o.p - 1) / SEG) * SEG + 1, z = Math.min(o.n, a + SEG - 1); o.seg = [a, z];
   const ps = []; for (let p = a; p <= z; p++) { ps.push(await o.text.page(p)); if (!live(o, g)) return; }
+  const rs = {}; for (const [i, s] of ps.entries()) if (s?.pic) { rs[a + i] = await dims(a + i); if (!live(o, g)) return; }
+  let open = '', tail = '', fn = []; const shutP = () => { const h = (open ? `</${open}>` : '') + fn.map(f => `<p class="fn">${f}</p>`).join(''); open = ''; fn = []; return h; };
   const html = ps.map((ss, i) => {
-    const p = a + i; if (!ss) return `<div class="scan" data-p="${p}"><p>${p}쪽은 사진으로 된 쪽이에요.</p><button data-ocr="${p}">글자 읽어 내기</button></div>`;
-    let h = '', open = false; ss.forEach((s, j) => { if (s.k === 'h' || s.k === 'n') return; const T = s.h ? 'h3' : 'p'; if (s.n || !open) { if (open) h += `</${open}>`; const cont = !j && !s.h && i && ps[i - 1]?.length && !/[.!?…”"’]$/.test(ps[i - 1].filter(x => !x.k).at(-1)?.t || '.'); h += `<${T}${s.k === 'f' ? ' class="fn"' : cont ? ' class="ct"' : ''}>`; open = T; } h += `<span class="s" data-p="${p}" data-s="${j}">${esc(s.t)}</span> `; });
-    return `<a class="pm" data-p="${p}"></a>` + h + (open ? `</${open}>` : '');
-  }).join('');
+    const p = a + i; if (!ss) return shutP() + `<div class="scan" data-p="${p}"><p>${p}쪽은 사진으로 된 쪽이에요.</p><button data-ocr="${p}">글자 읽어 내기</button></div>`;
+    if (ss.pic) return shutP() + `<figure class="scan fig" data-p="${p}" style="aspect-ratio:${rs[p]}"></figure>`;
+    let h = '', first = true; const pm = `<a class="pm" data-p="${p}"></a>`;
+    ss.forEach((s, j) => {
+      if (s.k === 'h' || s.k === 'n') return; const span = `<span class="s" data-p="${p}" data-s="${j}">${esc(s.t)}</span>`;
+      if (s.k === 'f') { if (s.n || !fn.length) fn.push(''); fn[fn.length - 1] += span + ' '; return; }      // 각주는 문단이 끝난 뒤에 모아 보여 준다
+      const T = s.h ? 'h3' : 'p', on = open === 'p' && T === 'p' && (first ? !/[.!?…。]["'”’)」』]*$/.test(tail) : !s.n);
+      if (first) h += on ? seam(tail, s.t) + pm : '';
+      if (!on) { h += shutP() + (first ? pm : '') + `<${T}>`; open = T; } else if (!first) h += ' ';
+      first = false; tail = s.t; h += span;
+    });
+    return first ? pm + h : h;
+  }).join('') + shutP();
   if (S.flow === 'flip') {
     const W = V.clientWidth, two = spread(), pad = Math.max(22, Math.min(W * .07, 90)), cw = two ? (W - pad * 4) / 2 : Math.min(W - pad * 2, 720), gap = two ? pad * 2 : W - cw, side = two ? pad : (W - cw) / 2;
     o.step = W; V.innerHTML = `<div class="cols" style="column-width:${cw}px;column-gap:${gap}px;padding:0 ${side}px;--fs:${S.size}px;--lh:${S.lh}" data-font="${S.font}">${html}</div>`;
-    await document.fonts.ready; if (!live(o, g)) return; paint(); toSentence(o.p, o.s);
+    await document.fonts.ready; if (!live(o, g)) return; paint(); toSentence(o.p, o.s); figures(g);
   } else {
     V.innerHTML = `<div class="flow" style="--fs:${S.size}px;--lh:${S.lh}" data-font="${S.font}">${a > 1 ? '<button class="seg" data-seg="-1">앞쪽 이어 보기</button>' : ''}${html}${z < o.n ? '<button class="seg" data-seg="1">다음 쪽 이어 읽기</button>' : ''}</div>`;
-    await document.fonts.ready; if (!live(o, g)) return; paint(); toSentence(o.p, o.s);
+    await document.fonts.ready; if (!live(o, g)) return; paint(); toSentence(o.p, o.s); figures(g);
   }
 }
 const spanOf = (p, s) => { const q = $$(`#view .s[data-p="${p}"]`); return q.find(e => +e.dataset.s >= s) || q.at(-1) || $(`#view .scan[data-p="${p}"]`) || $(`#view .pm[data-p="${p}"]`); };
@@ -158,7 +172,7 @@ root.addEventListener('scroll', () => { if (!O?.text || S.flow !== 'scroll' || D
 /* ---------- 넘기기 ---------- */
 export async function go(p, s = 0) { if (!O?.text) return; O.p = Math.max(1, Math.min(O.n, p)); O.s = s; await draw(); }
 async function turn(d) {
-  const o = O, V = $('#view'); if (!o?.text) return;
+  const o = O, V = $('#view'); if (!o?.text) return; penOff();
   if (S.flow === 'scroll') { V.scrollBy({top: d * V.clientHeight * .85, behavior: 'smooth'}); return; }
   if (o.mode === 'page') { const t = d > 0 ? (o.ps?.at(-1) || o.p) + 1 : (o.ps?.[0] || o.p) - 1; if (t > o.n) return o.book.st === 'done' ? toast('마지막 쪽이에요') : toast('마지막 쪽이에요', '다 읽었어요', finish); if (t < 1) return toast('첫 쪽이에요'); await go(t); slide(d); return; }
   const x = V.scrollLeft + d * o.step;
@@ -171,11 +185,19 @@ const slide = d => { if (!matchMedia('(prefers-reduced-motion:reduce)').matches)
 
 /* ---------- 손짓: 가장자리 누르기 = 넘기기, 가운데 = 메뉴, 길게 = 문장 ---------- */
 async function hit(x, y) {
-  const e = document.elementsFromPoint(x, y), sp = e.find(q => q.classList?.contains('s')); if (sp) return {p: +sp.dataset.p, s: +sp.dataset.s};
+  const e = document.elementsFromPoint(x, y), at = v => document.elementsFromPoint(x, v).find(q => q.classList?.contains('s'));
+  let sp = at(y); if (!sp && O.mode === 'text') { const g = S.size * S.lh / 2, a = at(y - g), b = at(y + g); if (a && b) sp = a; }     // 줄과 줄 사이
+  if (sp) return {p: +sp.dataset.p, s: +sp.dataset.s};
+  const fig = e.find(q => q.classList?.contains('fig')); if (fig) return {p: +fig.dataset.p, scan: true};
   const b = e.find(q => q.classList?.contains('pp')); if (!b) return;
   const r = b.getBoundingClientRect(), u = (x - r.x) / r.width * 1000, v = (y - r.y) / r.height * 1000, p = +b.dataset.p, t = await O.text.page(p);
-  if (!t) return {p, scan: true};
-  const s = t.findIndex(q => q.r.some(k => u >= k[0] - 4 && u <= k[0] + k[2] + 4 && v >= k[1] - 3 && v <= k[1] + k[3] + 3)); return s < 0 ? undefined : {p, s};
+  if (!t || t.pic) return {p, scan: true};
+  const near = m => t.findIndex(q => q.r.some(k => u >= k[0] - 4 && u <= k[0] + k[2] + 4 && v >= k[1] - m && v <= k[1] + k[3] + m)); let s = near(3); if (s < 0) s = near(9); return s < 0 ? undefined : {p, s};
+}
+async function tap(x, y) {                               // 문장 = 형광펜, 빈 곳 = 메뉴 숨기기·보이기
+  const o = O, h = await hit(x, y); if (O !== o) return;
+  if (h && !h.scan) return pen(h, y); if (penOff()) return;
+  o.bars = o.bars === false; root.classList.toggle('nobar', !o.bars);
 }
 let dn = null, held = false;
 root.addEventListener('pointerdown', e => {
@@ -187,7 +209,7 @@ root.addEventListener('pointercancel', () => { if (dn) clearTimeout(dn.t); dn = 
 root.addEventListener('pointerup', e => {
   if (!dn) return; clearTimeout(dn.t); const d = dn; dn = null; if (held) return;
   const dx = e.clientX - d.x, dy = e.clientY - d.y, vz = (visualViewport?.scale || 1) > 1.05;
-  if (Math.hypot(dx, dy) < 10) { const w = innerWidth; if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX < w * .2) turn(-1); else if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX > w * .8) turn(1); else { O.bars = O.bars === false; root.classList.toggle('nobar', !O.bars); } }
+  if (Math.hypot(dx, dy) < 10) { const w = innerWidth; if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX < w * .1) turn(-1); else if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX > w * .9) turn(1); else tap(d.x, d.y); }
 });
 let ts = null;                                           // 밀어 넘기기: 터치에서는 pointercancel이 먼저 올 수 있어 따로 본다
 root.addEventListener('touchstart', e => { ts = e.touches.length === 1 && e.target.closest('#view') ? {x: e.touches[0].clientX, y: e.touches[0].clientY} : null; }, {passive: true});
@@ -196,9 +218,24 @@ root.addEventListener('contextmenu', e => { if (e.target.closest('#view')) e.pre
 let wt = 0; root.addEventListener('wheel', e => { if (!e.target.closest('#view') || S.flow !== 'flip' || O?.zoom > 1 || e.ctrlKey || Date.now() - wt < 350) return; const d = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX; if (Math.abs(d) > 12) { wt = Date.now(); turn(d > 0 ? 1 : -1); } }, {passive: true});
 addEventListener('keydown', e => {
   if (!O || $('#sheet').open || e.target.matches('input,textarea')) return;
-  const f = {ArrowRight: () => turn(1), PageDown: () => turn(1), ArrowLeft: () => turn(-1), PageUp: () => turn(-1), Escape: () => $('#dim').hidden ? close() : act.undim(), ' ': () => e.target.closest('button') ? null : (e.preventDefault(), O.listen ? act.play() : turn(1))}[e.key]; f?.();
+  const f = {ArrowRight: () => turn(1), PageDown: () => turn(1), ArrowLeft: () => turn(-1), PageUp: () => turn(-1), Escape: () => close(), ' ': () => e.target.closest('button') ? null : (e.preventDefault(), O.listen ? act.play() : turn(1))}[e.key]; f?.();
 });
 let rz, rw = 0; addEventListener('resize', () => { if (!O || document.activeElement?.matches('input,textarea') || (visualViewport?.scale || 1) > 1.05) return; clearTimeout(rz); rz = setTimeout(draw, 250); });
+
+/* ---------- 형광펜: 누르면 바로 칠하고, 색과 메모는 작은 막대에서 고친다 ---------- */
+function penOff() { const b = $('#pen'); if (!b || b.hidden) return false; b.hidden = true; return true; }
+async function pen({p, s}, y) {
+  const o = O, t = (await o.text.page(p))?.[s]; if (!t || O !== o) return; const k = `hl:${o.id}:${p}:${s}`, b = $('#pen');
+  if (!get(k)) { put(k, {id: o.id, p, s, t: t.t, c: S.pen ?? 0, memo: ''}); navigator.vibrate?.(8); }
+  const c = get(k).c; b.innerHTML = `<div class="pens">${HL.map((n, i) => `<button class="c${i}" data-c="${i}" aria-label="${n}" aria-pressed="${c === i}"></button>`).join('')}</div><button data-x="off">지우기</button><button data-x="memo">메모</button><button data-x="hear">듣기</button>`;
+  b.className = y > innerHeight * .55 ? 'up' : ''; b.hidden = false; paint();
+  b.onclick = async e => {
+    const q = e.target.closest('button'); if (!q || O !== o) return; const x = q.dataset.x;
+    if (q.dataset.c) { S.pen = +q.dataset.c; saveS(); if (get(k)) await put(k, {c: S.pen}); $$('[data-c]', b).forEach(e => e.setAttribute('aria-pressed', e === q)); return paint(); }
+    if (x === 'hear') voice.unlock(); penOff();
+    if (x === 'off') { await remove(k); paint(); } else if (x === 'memo') sentence({p, s}); else play(p, s);
+  };
+}
 
 /* ---------- 문장 메뉴 ---------- */
 async function sentence({p, s}) {
@@ -221,7 +258,7 @@ async function readScan(p, quiet) {
 }
 function askOcr(p) {
   const d = sheet(`<h2>사진으로 된 쪽이에요</h2><p>글자를 읽어 내면 소리로 듣고 밑줄도 그을 수 있어요. 한 쪽에 몇 초에서 수십 초가 걸리고, 틀리게 읽는 글자가 있을 수 있어요. 책은 밖으로 나가지 않고 이 기기에서 처리합니다.</p><div class="row"><button class="b" id="o1">이 쪽만</button><button class="b p" id="oa">여기부터 끝까지</button></div>`);
-  $('#o1', d).onclick = async () => { closeSheet(); if (await readScan(p)) { toast('다 읽어 냈어요'); if (O?.mode === 'text') draw(); } }; $('#oa', d).onclick = () => { closeSheet(); ocrAll(p); };
+  $('#o1', d).onclick = async () => { closeSheet(); const t = await readScan(p); if (t) { toast(t.pic ? '이 쪽에서는 읽을 만한 글자를 찾지 못했어요' : '다 읽어 냈어요'); if (O?.mode === 'text') draw(); } }; $('#oa', d).onclick = () => { closeSheet(); ocrAll(p); };
 }
 async function ocrAll(from) {
   const o = O; ocrOff = false; let shown = false;
@@ -254,10 +291,10 @@ async function speak(p, s, tok) {
   if (o.timer?.at && Date.now() > o.timer.at) return sleepNow();
   // 쪽 끝에서 끊긴 문장은 다음 쪽 첫 문장과 이어 읽는다
   let text = t[s].t, np = p, ns = s + 1; const rest = t.slice(s + 1).every(skip);
-  if (rest && p < o.n && !t[s].k && !t[s].h && !/[.!?…。]["'”’)」』]*$/.test(text)) { const u = await o.text.page(p + 1), i = u?.findIndex(q => !skip(q)); if (u && i >= 0 && !u[i].h) { const T = u[i].t; text += (/[가-힣]$/.test(text) && !/(은|는|을|를|의|에|에서|로|와|과|도|고|며|면|서|지|게)$/.test(text) && /^[가-힣]/.test(T) ? '' : ' ') + T; np = p + 1; ns = i + 1; } }
+  if (rest && p < o.n && !t[s].k && !t[s].h && !/[.!?…。]["'”’)」』]*$/.test(text)) { const u = await o.text.page(p + 1), i = u?.findIndex(q => !skip(q)); if (u && i >= 0 && !u[i].h) { const T = u[i].t; text += seam(text, T) + T; np = p + 1; ns = i + 1; } }
   if (!alive()) return; if (rest && np === p) { np = p + 1; ns = 0; }
   if (p < o.n) o.text.page(p + 1).then(u => { if (!u && alive()) o.text.recognize(p + 1).catch(() => {}); }).catch(() => {});
-  o.now = {p, s, e: s}; o.s = s; o.next = [np, ns]; await follow(p, s); if (!alive()) return; $('#dt').textContent = text; $('#ds').textContent = `${o.book.title} · ${p}쪽`;
+  o.now = {p, s, e: s}; o.s = s; o.next = [np, ns]; await follow(p, s); if (!alive()) return;
   voice.say(text, {voice: local.get('voice:' + o.id) || local.get('voice'), rate: S.rate, gap: t[s].h ? 250 : 0}, () => { if (alive()) { o.fails = 0; speak(np, ns, tok); } }, err => {
     if (!alive()) return; pause(); toast(err === 'not-allowed' ? '‘이어 듣기’를 한 번 더 눌러 주세요' : '소리를 내지 못했어요. 한국어 음성이 설치돼 있는지 확인해 주세요.');
   });
@@ -268,7 +305,7 @@ async function follow(p, s) {
 }
 function label() { const t = O?.playing ? '멈춤' : '이어 듣기'; $$('[data-a=play]').forEach(e => e.textContent = t); }
 function pause() { if (!O) return; O.playing = false; O.tok = null; voice.stop(); label(); tick(); savePos(true); }
-function stopPlay() { if (!O) return; pause(); O.listen = false; O.now = null; O.timer = null; root.classList.remove('listen'); if ($('#dim')) $('#dim').hidden = true; if ($('[data-a=timer]')) $('[data-a=timer]').textContent = '타이머'; if (O.text) paint(); }
+function stopPlay() { if (!O) return; pause(); O.listen = false; O.now = null; O.timer = null; root.classList.remove('listen'); if ($('[data-a=timer]')) $('[data-a=timer]').textContent = '타이머'; if (O.text) paint(); }
 function sleepNow() { O.timer = null; $('[data-a=timer]').textContent = '타이머'; pause(); toast('타이머가 끝나 멈췄어요'); lock?.release().catch(() => {}); }
 async function jump(d) {
   const o = O; if (!o.now) return; let {p, s} = o.now;
@@ -320,7 +357,6 @@ const act = {
     const d = sheet(`<h2>이 책의 목소리</h2>${vs.length ? `<div class="chips col">${vs.map(v => `<button class="chip" data-v="${esc(v.voiceURI)}" aria-pressed="${cur ? cur === v.voiceURI : v === vs[0]}">${esc(v.name)}</button>`).join('')}</div><p>책마다 다르게 고를 수 있어요. 목소리는 기기마다 달라서 이 기기에만 저장됩니다.</p>` : '<p>이 기기에서 한국어 목소리를 찾지 못했어요. 기기 설정의 글자 읽어주기에서 한국어 음성을 내려받아 주세요.</p>'}`, {onclose: again});
     if (O.playing) voice.stop(); $$('[data-v]', d).forEach(e => e.onclick = () => { local.set('voice:' + id, e.dataset.v); $$('[data-v]', d).forEach(x => x.setAttribute('aria-pressed', x === e)); voice.say('이 목소리로 책을 읽어 드릴게요.', {voice: e.dataset.v, rate: S.rate}, () => {}, () => {}); });
   },
-  dim() { $('#dim').hidden = false; }, undim() { $('#dim').hidden = true; },
 };
 root.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || !O) return; const d = b.dataset;
