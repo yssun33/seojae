@@ -41,12 +41,21 @@ export async function remove(k) {
   const r = {k, u: Math.max(Date.now(), old.u + 1), x: 1, _d: 1};
   R.set(k, r); emit('change', {k, local: true}); await req(os('rec', 1).put(r)); soon();
 }
+// 밖에서 온 기록(백업, 온라인)은 모양을 확인하고 받는다: 이 값들은 화면에 그대로 들어간다
+function checked(q) {
+  if (!q) return null; const r = {...q}; if (r.sec) r.sec = {...r.sec};      // 받은 것은 고칠 수 없는 객체일 수 있어 베껴 쓴다
+  if (typeof r.k !== 'string' || typeof r.u !== 'number' || !/^(book|pos|mark|hl|rev|day|cfg|cover|ref|ocr):[\w:.-]*$/.test(r.k)) return null;
+  for (const f of ['pages', 'p', 's', 'stars', 'min', ...(r.k.startsWith('hl:') ? ['c'] : [])]) if (f in r) r[f] = +r[f] || 0;      // ref의 c는 파일 위치라 건드리지 않는다
+  if (r.sec) for (const f in r.sec) r.sec[f] = +r.sec[f] || 0;
+  return r.x || !r.k.startsWith('book:') || /^[0-9a-f]+$/.test(r.id) && r.k === 'book:' + r.id ? r : null;
+}
 async function merge(recs) {
   const got = [];
-  for (const r of recs) {
-    if (!r || typeof r.k !== 'string' || typeof r.u !== 'number') continue;
+  for (const q of recs) {
+    const r = checked(q); if (!r) continue;
     const o = R.get(r.k); if (o && o.u >= r.u) continue;
     R.set(r.k, clean(r)); got.push(r.k); await req(os('rec', 1).put(clean(r)));
+    if (r.x && r.k.startsWith('book:')) await dropLocal(r.k.slice(5)).catch(() => {});      // 다른 기기에서 뺀 책
   }
   if (got.length) { got.forEach(k => emit('change', {k})); emit('remote', got); files(); }
 }
@@ -75,7 +84,7 @@ export async function startSync() {
   status('busy');
   A.start({
     recs: merge,
-    ready() { local.set('synced', A.id); if (!ready) { ready = true; flush(); files(); } else status('ok'); },
+    ready() { local.set('synced', A.id); ready = true; flush(); files(); },
     error: m => status('error', m),
   });
 }
@@ -106,13 +115,21 @@ export async function saveFile(id, blob) {
   await idb.set('file', id, {type: blob.type, buf: await blob.arrayBuffer()}); hasFile.add(id); files();
 }
 export async function fileBlob(id) { const f = await idb.get('file', id); return f && new Blob([f.buf], {type: f.type}); }
+// 올려 둔 표시는 저장소마다 따로다. 예전 표시(g)는 파일이 없는 기기가 받아 올 때만 믿는다
+const refOf = id => { const r = get('ref:' + id), v = r?.[A?.kind]; return v ?? (A?.kind.startsWith('g:') && r?.g && !hasFile.has(id) ? 1 : undefined); };
+async function clearOld() {              // 인터넷이 없어 지우지 못한 파일
+  for (const d of local.get('todel', [])) if (d.kind === A.kind) {
+    try { if (!get('book:' + d.id)) await A.delFile(d.id, d.ref, d.type); } catch { continue; }
+    local.set('todel', local.get('todel', []).filter(x => x.id !== d.id || x.kind !== d.kind));
+  }
+}
 export async function files() {
   if (!A || !ready) return; if (filing) { fagain = true; return; }
-  filing = true;
+  filing = true; await clearOld().catch(() => {});
   do {
     fagain = false;
     for (const b of list('book:')) {
-      const id = b.id, ref = get('ref:' + id)?.[A.kind];
+      const id = b.id, ref = refOf(id);
       if (failed.get(id)?.n >= 2) continue;
       try {
         if (hasFile.has(id) && !ref) {
@@ -124,7 +141,7 @@ export async function files() {
           if (await hash(await f.arrayBuffer()) !== id) throw Error('받은 파일이 온전하지 않아요');
           await saveFile(id, f); failed.delete(id); emit('files', id);
         }
-      } catch (e) { failed.set(id, {n: (failed.get(id)?.n || 0) + 1, m: e.message || '파일을 옮기지 못했어요'}); emit('files'); }
+      } catch (e) { failed.set(id, {n: (failed.get(id)?.n || 0) + (e.net || e instanceof TypeError ? 0 : 1), m: e.message || '파일을 옮기지 못했어요'}); emit('files'); }
     }
   } while (fagain);
   filing = false;
@@ -135,8 +152,8 @@ export async function hash(buf) {
   return [...h.slice(0, 10)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 export async function deleteBook(id) {
-  const ref = get('ref:' + id)?.[A?.kind];
-  if (ref && A) await A.delFile(id, ref, get('book:' + id)?.type).catch(() => {});
+  const old = get('ref:' + id), ref = A && (old?.[A.kind] ?? (A.kind.startsWith('g:') ? old?.g : undefined)), type = get('book:' + id)?.type;
+  if (ref) await A.delFile(id, ref, type).catch(() => local.set('todel', [...local.get('todel', []), {id, ref, type, kind: A.kind}]));
   for (const r of [...R.values()]) if (!r.x && r.k.split(':')[1] === id) await remove(r.k);
   await dropLocal(id);
 }
@@ -157,7 +174,7 @@ export const exportAll = () => JSON.stringify({app: 'seojae', v: 1, at: new Date
 export async function importAll(text) {
   const d = JSON.parse(text); if (d.app !== 'seojae' || !Array.isArray(d.recs)) throw Error('서재 백업 파일이 아니에요');
   await merge(d.recs);
-  for (const r of d.recs) { const o = R.get(r.k); if (o && !o._d) { o._d = 1; await req(os('rec', 1).put(o)); } }
+  for (const r of d.recs) { const o = R.get(r?.k); if (o && !o._d) { o._d = 1; await req(os('rec', 1).put(o)); } }
   soon(); return d.recs.length;
 }
 export async function initFiles() { for (const k of await idb.keys('file')) hasFile.add(k); }

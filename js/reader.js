@@ -28,7 +28,8 @@ export async function openReader(id, cb = {}) {
     if (O !== me) { me.pdf?.destroy(); return; }
     me.n = me.pdf ? me.pdf.numPages : me.txt.length; me.text = new Text(book, me.pdf, me.txt); me.p = Math.min(me.p, me.n);
   } catch (e) { $('#view').innerHTML = `<p class="boot">${esc(e.message)}</p>`; return; }
-  await draw(); wake(); outline(); if (!local.get('hint2')) { toast('문장을 누르면 형광펜이 칠해져요. 빈 곳을 누르면 메뉴가 숨어요.'); local.set('hint2', 1); }
+  await draw().catch(e => { if (O === me) throw e; }); if (O !== me) return;
+  wake(); outline(); if (!local.get('hint2')) { toast('문장을 누르면 형광펜이 칠해져요. 빈 곳을 누르면 메뉴가 숨어요.'); local.set('hint2', 1); }
   if (cb.hear) play();
 }
 export async function close() {
@@ -39,7 +40,7 @@ export async function close() {
 
 /* ---------- 화면 켜 두기, 읽은 시간 ---------- */
 let lock = null;
-async function wake() { try { if (O && !document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen'); } catch {} }
+async function wake() { try { if (O && !document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen'); if (!O && lock) { lock.release(); lock = null; } } catch {} }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { tick(); savePos(true); } else { if (O) O.last = Date.now(); wake(); pull(); } });
 let active = Date.now(), mark = Date.now();
 for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(ev, () => { active = Date.now(); }, {passive: true, capture: true});
@@ -126,8 +127,8 @@ async function figures(g) {                              // 그림뿐인 쪽은 
 async function drawText(g) {
   const o = O, V = $('#view'), a = Math.floor((o.p - 1) / SEG) * SEG + 1, z = Math.min(o.n, a + SEG - 1); o.seg = [a, z];
   const ps = []; for (let p = a; p <= z; p++) { ps.push(await o.text.page(p)); if (!live(o, g)) return; }
-  const rs = {}; for (const [i, s] of ps.entries()) if (s?.pic) { rs[a + i] = await dims(a + i); if (!live(o, g)) return; }
-  let open = '', tail = '', fn = []; const shutP = () => { const h = (open ? `</${open}>` : '') + fn.map(f => `<p class="fn">${f}</p>`).join(''); open = ''; fn = []; return h; };
+  const rs = {}; for (const [i, s] of ps.entries()) if (s?.pic) { rs[a + i] = await dims(a + i).catch(() => .7); if (!live(o, g)) return; }
+  let open = '', tail = '', te, fn = []; const shutP = () => { const h = (open ? `</${open}>` : '') + fn.map(f => `<p class="fn">${f}</p>`).join(''); open = ''; fn = []; return h; };
   const html = ps.map((ss, i) => {
     const p = a + i; if (!ss) return shutP() + `<div class="scan" data-p="${p}"><p>${p}쪽은 사진으로 된 쪽이에요.</p><button data-ocr="${p}">글자 읽어 내기</button></div>`;
     if (ss.pic) return shutP() + `<figure class="scan fig" data-p="${p}" style="aspect-ratio:${rs[p]}"></figure>`;
@@ -136,9 +137,9 @@ async function drawText(g) {
       if (s.k === 'h' || s.k === 'n') return; const span = `<span class="s" data-p="${p}" data-s="${j}">${esc(s.t)}</span>`;
       if (s.k === 'f') { if (s.n || !fn.length) fn.push(''); fn[fn.length - 1] += span + ' '; return; }      // 각주는 문단이 끝난 뒤에 모아 보여 준다
       const T = s.h ? 'h3' : 'p', on = open === 'p' && T === 'p' && (first ? !/[.!?…。]["'”’)」』]*$/.test(tail) : !s.n);
-      if (first) h += on ? seam(tail, s.t) + pm : '';
+      if (first) h += on ? seam(tail, s.t, te) + pm : '';
       if (!on) { h += shutP() + (first ? pm : '') + `<${T}>`; open = T; } else if (!first) h += ' ';
-      first = false; tail = s.t; h += span;
+      first = false; tail = s.t; te = s.e; h += span;
     });
     return first ? pm + h : h;
   }).join('') + shutP();
@@ -162,8 +163,8 @@ function whereText() {                                   // 화면 맨 앞에 �
   const v = $('#view').getBoundingClientRect();
   for (const e of $$('#view .s,#view .scan')) for (const r of e.getClientRects()) if (S.flow === 'flip' ? r.left >= v.left - 2 && r.left < v.right : r.bottom > v.top + 6) return {p: +e.dataset.p, s: +(e.dataset.s || 0)};
 }
-let sct;
-root.addEventListener('scroll', () => { if (!O?.text || S.flow !== 'scroll' || Date.now() - (O.busy || 0) < 300) return; clearTimeout(sct); sct = setTimeout(() => {
+let sct, sat = 0;
+root.addEventListener('scroll', () => { sat = Date.now(); if (!O?.text || S.flow !== 'scroll' || Date.now() - (O.busy || 0) < 300) return; clearTimeout(sct); sct = setTimeout(() => {
   if (!O || S.flow !== 'scroll') return; const V = $('#view');
   if (O.mode === 'text') { const w = whereText(); if (w) { O.p = w.p; O.s = w.s; moved(); } }
   else { const y = V.scrollTop + V.clientHeight * .4, b = $$('.pp', V).findLast(e => e.offsetTop <= y); if (b && +b.dataset.p !== O.p) { O.p = +b.dataset.p; O.s = 0; moved(); } }
@@ -202,13 +203,14 @@ async function tap(x, y) {                               // 문장 = 형광펜, 
 let dn = null, held = false;
 root.addEventListener('pointerdown', e => {
   if (!e.target.closest('#view') || e.target.closest('button') || !e.isPrimary) { dn = null; return; }
-  held = false; dn = {x: e.clientX, y: e.clientY, t: setTimeout(async () => { const d = dn; if (!d) return; held = true; const h = await hit(d.x, d.y); if (h?.scan) askOcr(h.p); else if (h) sentence(h); }, 480)};
+  held = false; dn = {mv: S.flow === 'scroll' && Date.now() - sat < 120, x: e.clientX, y: e.clientY, t: setTimeout(async () => { const d = dn; if (!d) return; held = true; const h = await hit(d.x, d.y); if (h?.scan) askOcr(h.p); else if (h) sentence(h); }, 480)};
 });
 root.addEventListener('pointermove', e => { if (dn && Math.hypot(e.clientX - dn.x, e.clientY - dn.y) > 10) clearTimeout(dn.t); });
 root.addEventListener('pointercancel', () => { if (dn) clearTimeout(dn.t); dn = null; });
 root.addEventListener('pointerup', e => {
   if (!dn) return; clearTimeout(dn.t); const d = dn; dn = null; if (held) return;
   const dx = e.clientX - d.x, dy = e.clientY - d.y, vz = (visualViewport?.scale || 1) > 1.05;
+  if (d.mv) return;                                       // 움직이던 화면을 멈춘 것
   if (Math.hypot(dx, dy) < 10) { const w = innerWidth; if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX < w * .1) turn(-1); else if (S.flow === 'flip' && O.zoom === 1 && !vz && e.clientX > w * .9) turn(1); else tap(d.x, d.y); }
 });
 let ts = null;                                           // 밀어 넘기기: 터치에서는 pointercancel이 먼저 올 수 있어 따로 본다
@@ -242,23 +244,26 @@ async function sentence({p, s}) {
   const o = O, t = (await o.text.page(p))?.[s]; if (!t) return; navigator.vibrate?.(12);
   const k = `hl:${o.id}:${p}:${s}`, h = get(k);
   const d = sheet(`<blockquote>${esc(t.t)}</blockquote><div class="pens" role="group" aria-label="형광펜 색">${HL.map((n, i) => `<button class="c${i}" data-c="${i}" aria-label="${n}" aria-pressed="${h?.c === i}"></button>`).join('')}${h ? '<button class="b" id="hx">밑줄 지우기</button>' : ''}</div>
-<label>메모<textarea id="hm" rows="3">${esc(h?.memo || '')}</textarea></label><div class="row"><button class="b" id="hr">여기부터 듣기</button><button class="b" id="hc">문장 복사</button><button class="b p" id="hs">저장</button></div>`);
-  const set = async c => { await put(k, {id: o.id, p, s, t: t.t, c, memo: $('#hm', d).value.trim()}); closeSheet(); paint(); };
-  $$('[data-c]', d).forEach(e => e.onclick = () => set(+e.dataset.c)); $('#hs', d).onclick = () => $('#hm', d).value.trim() || h ? set(h?.c ?? 0) : closeSheet();
-  if (h) $('#hx', d).onclick = async () => { await remove(k); closeSheet(); paint(); };
+<label>메모<textarea id="hm" rows="3">${esc(h?.memo || '')}</textarea></label><div class="row"><button class="b" id="hr">여기부터 듣기</button><button class="b" id="hc">문장 복사</button><button class="b p" id="hs">저장</button></div>`, {onclose: () => {      // 저장을 누르지 않고 닫아도 메모는 남긴다
+    const m = memo.value.trim(); if (!done && m !== (h?.memo || '')) put(k, {id: o.id, p, s, t: t.t, c: h?.c ?? S.pen ?? 0, memo: m}).then(() => paint());
+  }}), memo = $('#hm', d); let done = false;
+  const set = async c => { done = true; await put(k, {id: o.id, p, s, t: t.t, c, memo: $('#hm', d).value.trim()}); closeSheet(); paint(); };
+  $$('[data-c]', d).forEach(e => e.onclick = () => set(+e.dataset.c)); $('#hs', d).onclick = () => $('#hm', d).value.trim() || h ? set(h?.c ?? S.pen ?? 0) : closeSheet();
+  if (h) $('#hx', d).onclick = async () => { done = true; await remove(k); closeSheet(); paint(); };
   $('#hc', d).onclick = () => { closeSheet(); copy(t.t); }; $('#hr', d).onclick = () => { voice.unlock(); closeSheet(); play(p, s); };
 }
 
 /* ---------- 스캔본 ---------- */
 let ocrOff = false;
-async function readScan(p, quiet) {
-  const o = O, note = $('#note'); if (!quiet && note) note.innerHTML = `<p>${p}쪽의 글자를 읽어 내는 중이에요…</p>`;
-  try { const s = await o.text.recognize(p); if (O === o) $('#note').innerHTML = ''; return s; }
+async function readScan(p, auto) {
+  const o = O, note = $('#note'); if (note) note.innerHTML = `<p>${p}쪽의 글자를 읽어 내는 중이에요…</p>`;
+  try { const s = await o.text.recognize(p, auto); if (O === o) $('#note').innerHTML = ''; return s; }
   catch (e) { console.error(e); if (O === o) { $('#note').innerHTML = ''; toast('글자를 읽어 내지 못했어요. 다시 시도해 주세요.'); } return null; }
 }
-function askOcr(p) {
-  const d = sheet(`<h2>사진으로 된 쪽이에요</h2><p>글자를 읽어 내면 소리로 듣고 밑줄도 그을 수 있어요. 한 쪽에 몇 초에서 수십 초가 걸리고, 틀리게 읽는 글자가 있을 수 있어요. 책은 밖으로 나가지 않고 이 기기에서 처리합니다.</p><div class="row"><button class="b" id="o1">이 쪽만</button><button class="b p" id="oa">여기부터 끝까지</button></div>`);
-  $('#o1', d).onclick = async () => { closeSheet(); const t = await readScan(p); if (t) { toast(t.pic ? '이 쪽에서는 읽을 만한 글자를 찾지 못했어요' : '다 읽어 냈어요'); if (O?.mode === 'text') draw(); } }; $('#oa', d).onclick = () => { closeSheet(); ocrAll(p); };
+async function askOcr(p) {
+  const one = (await O.text.page(p))?.pic; if (!O) return;
+  const d = sheet(`<h2>사진으로 된 쪽이에요</h2><p>글자를 읽어 내면 소리로 듣고 밑줄도 그을 수 있어요. 한 쪽에 몇 초에서 수십 초가 걸리고, 틀리게 읽는 글자가 있을 수 있어요. 책은 밖으로 나가지 않고 이 기기에서 처리합니다.</p><div class="row"><button class="b ${one ? 'p' : ''}" id="o1">이 쪽만</button>${one ? '' : '<button class="b p" id="oa">여기부터 끝까지</button>'}</div>`);
+  $('#o1', d).onclick = async () => { closeSheet(); const t = await readScan(p); if (t) { toast(t.pic ? '이 쪽에서는 읽을 만한 글자를 찾지 못했어요' : '다 읽어 냈어요'); if (O?.mode === 'text') draw(); } }; if (!one) $('#oa', d).onclick = () => { closeSheet(); ocrAll(p); };
 }
 async function ocrAll(from) {
   const o = O; ocrOff = false; let shown = false;
@@ -278,24 +283,28 @@ async function play(p = O.p, s = null) {
   if (s === null) { if (o.mode === 'text') { const w = whereText(); if (w) { p = w.p; s = w.s; } } s ??= p === o.p ? o.s : 0; if (s > 1e5) s = 0; }
   o.listen = true; o.playing = true; root.classList.add('listen'); label(); wake(); o.last = Date.now(); speak(p, s, o.tok = {});
 }
-async function speak(p, s, tok) {
+async function speak(p, s, tok, on) {                 // on: 앞 문장에서 이어진 것
   const o = O, alive = () => O === o && o.tok === tok && o.playing;
   let t, wait = 0;
   for (;;) {
     if (!alive()) return; if (p > o.n) { stopPlay(); toast('끝까지 다 들었어요', '다 읽었어요', finish); return; }
     t = await o.text.page(p); if (!t) { t = await readScan(p); if (!alive()) return; if (!t) return pause(); if (o.mode === 'text') draw(); }
+    if (t.raw) { t = await readScan(p, true) || []; if (!alive()) return; if (t.length && o.mode === 'text') await draw(); }      // 글자 책 속의 스캔 쪽
     while (s < t.length && skip(t[s])) s++;
-    if (s < t.length) break; p++; s = 0; if (o.timer?.kind === 'ch' && isChapter(p)) return sleepNow();
+    if (s < t.length) break; p++; s = 0;
   }
-  if (o.timer?.kind === 'ch' && s > 0 && t[s].h && !t[s - 1].h && CH.test(t[s].t)) return sleepNow();
+  if (o.timer?.kind === 'ch' && on && o.now) {
+    let ch = t[s].h && CH.test(t[s].t); for (let q = o.now.p + 1; q <= p; q++) ch ||= isChapter(q);
+    if (ch) return sleepNow();
+  }
   if (o.timer?.at && Date.now() > o.timer.at) return sleepNow();
   // 쪽 끝에서 끊긴 문장은 다음 쪽 첫 문장과 이어 읽는다
   let text = t[s].t, np = p, ns = s + 1; const rest = t.slice(s + 1).every(skip);
-  if (rest && p < o.n && !t[s].k && !t[s].h && !/[.!?…。]["'”’)」』]*$/.test(text)) { const u = await o.text.page(p + 1), i = u?.findIndex(q => !skip(q)); if (u && i >= 0 && !u[i].h) { const T = u[i].t; text += seam(text, T) + T; np = p + 1; ns = i + 1; } }
+  if (rest && p < o.n && !t[s].k && !t[s].h && !/[.!?…。]["'”’)」』]*$/.test(text)) { const u = await o.text.page(p + 1), i = u?.findIndex(q => !skip(q)); if (u && i >= 0 && !u[i].h) { const T = u[i].t; text += seam(text, T, t[s].e) + T; np = p + 1; ns = i + 1; } }
   if (!alive()) return; if (rest && np === p) { np = p + 1; ns = 0; }
-  if (p < o.n) o.text.page(p + 1).then(u => { if (!u && alive()) o.text.recognize(p + 1).catch(() => {}); }).catch(() => {});
+  if (p < o.n) o.text.page(p + 1).then(u => { if ((!u || u.raw) && alive()) o.text.recognize(p + 1, !!u).catch(() => {}); }).catch(() => {});
   o.now = {p, s, e: s}; o.s = s; o.next = [np, ns]; await follow(p, s); if (!alive()) return;
-  voice.say(text, {voice: local.get('voice:' + o.id) || local.get('voice'), rate: S.rate, gap: t[s].h ? 250 : 0}, () => { if (alive()) { o.fails = 0; speak(np, ns, tok); } }, err => {
+  voice.say(text, {voice: local.get('voice:' + o.id) || local.get('voice'), rate: S.rate, gap: t[s].h ? 250 : 0}, () => { if (alive()) { o.fails = 0; speak(np, ns, tok, true); } }, err => {
     if (!alive()) return; pause(); toast(err === 'not-allowed' ? '‘이어 듣기’를 한 번 더 눌러 주세요' : '소리를 내지 못했어요. 한국어 음성이 설치돼 있는지 확인해 주세요.');
   });
 }

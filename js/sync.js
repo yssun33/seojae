@@ -42,7 +42,7 @@ export function githubAdapter({repo, token}) {
   const call = async (path, o = {}) => {
     let r;
     try { r = await fetch(base + path, {cache: 'no-store', ...o, headers: {Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', ...o.headers}}); }
-    catch { throw Error('인터넷에 연결되면 다시 맞출게요'); }
+    catch { throw Object.assign(Error('인터넷에 연결되면 다시 맞출게요'), {net: true}); }
     if (r.status === 401) throw Error('동기화 열쇠가 맞지 않거나 기한이 지났어요');
     if (r.status === 403) throw Error('이 열쇠로는 저장소에 쓸 수 없어요');
     return r;
@@ -50,6 +50,13 @@ export function githubAdapter({repo, token}) {
   const raw = p => call(p, {headers: {Accept: 'application/vnd.github.raw+json'}});
   const names = async dir => { const r = await call(dir); if (r.status === 404) return []; if (!r.ok) throw Error('저장소를 읽지 못했어요'); return r.json(); };
   const write = (p, content, sha) => call(p, {method: 'PUT', body: JSON.stringify({message: 'seojae', content, ...(sha && {sha})})});
+  // 책과 메모가 공개되지 않도록 비공개 저장소만 받는다
+  const priv = async () => {
+    let r; try { r = await fetch(`https://api.github.com/repos/${repo}`, {cache: 'no-store', headers: {Authorization: 'Bearer ' + token}}); } catch { throw Object.assign(Error('인터넷에 연결되면 다시 맞출게요'), {net: true}); }
+    if (r.status === 401) throw Error('동기화 열쇠가 맞지 않거나 기한이 지났어요');
+    if (!r.ok) throw Error('저장소를 찾지 못했어요. 이름과 열쇠를 확인해 주세요');
+    if ((await r.json()).private !== true) throw Error('공개 저장소예요. 책이 누구에게나 보이지 않도록 비공개(Private) 저장소를 연결해 주세요');
+  };
   let cb, timer, seen = null, first = true;
   const read = async () => {
     const e = (await names('')).find(x => x.name === 'state.json'); if (!e) return {sha: null, recs: {}};
@@ -59,6 +66,7 @@ export function githubAdapter({repo, token}) {
   // 목록이 돌려준 버전(sha)과 내용이 어긋나면 쓰기가 409로 거절되어 다시 읽는다
   const pull = async () => {
     try {
+      if (first) await priv();
       const e = (await names('')).find(x => x.name === 'state.json');
       if (e && e.sha !== seen) { const s = await read(); await cb.recs(Object.values(s.recs)); seen = s.sha; }
       first = false; cb.ready();
@@ -72,8 +80,8 @@ export function githubAdapter({repo, token}) {
   };
   const fn = (id, type) => `books/${id}.${type === 'txt' ? 'txt' : 'pdf'}`;
   return {
-    name: 'GitHub', id: 'gh:' + repo, kind: 'g', max: 70 * 1048576, delay: 20000, pull: () => pull(),
-    async test() { const r = await call(''); if (r.status === 404 && !(await fetch(`https://api.github.com/repos/${repo}`, {headers: {Authorization: 'Bearer ' + token}})).ok) throw Error('저장소를 찾지 못했어요. 이름과 열쇠를 확인해 주세요'); },
+    name: 'GitHub', id: 'gh:' + repo, kind: 'g:' + repo, max: 70 * 1048576, delay: 20000, pull: () => pull(),
+    async test() { await priv(); await call(''); },
     start(c) { cb = c; pull(); timer = setInterval(vis, 60000); document.addEventListener('visibilitychange', vis); addEventListener('online', vis); },
     stop() { clearInterval(timer); document.removeEventListener('visibilitychange', vis); removeEventListener('online', vis); },
     async push(recs) {
@@ -93,7 +101,7 @@ export function githubAdapter({repo, token}) {
     getFile: async (id, ref, type) => { const r = await raw(fn(id, type)); if (!r.ok) throw Error('책 파일을 내려받지 못했어요'); return new Blob([await r.arrayBuffer()], {type: type === 'txt' ? 'text/plain' : 'application/pdf'}); },
     async delFile(id, ref, type) {
       const [d, n] = fn(id, type).split('/'), e = (await names(d)).find(x => x.name === n);
-      if (e) await call(fn(id, type), {method: 'DELETE', body: JSON.stringify({message: 'seojae', sha: e.sha})});
+      if (e) { const r = await call(fn(id, type), {method: 'DELETE', body: JSON.stringify({message: 'seojae', sha: e.sha})}); if (!r.ok && r.status !== 404) throw Error('책 파일을 지우지 못했어요'); }
     },
   };
 }

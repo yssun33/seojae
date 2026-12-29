@@ -1,6 +1,6 @@
 // PDF·TXT에서 문장을 꺼낸다. 쪽마다 [{t:문장, r:[[x,y,w,h]...] (쪽 크기의 1/1000), k:종류, h:제목, n:새 문단}]
 // 종류 k: 'h' 머리말·꼬리말, 'n' 쪽 번호, 'f' 각주, 'r' 참고문헌
-import {idb, list, put, remove, pushOcr, pullOcr} from './store.js';
+import {idb, get, list, put, remove, pushOcr, pullOcr} from './store.js';
 const V = 2, url = p => new URL('../vendor/' + p, import.meta.url).href;
 const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let lib; const packs = {};
@@ -56,14 +56,16 @@ export function sentences(t) {
 /* ---------- 글자 다듬기 ---------- */
 // 워드로 만든 책은 숫자·영어와 한글 사이가 벌어져 ‘2006 년’처럼 나온다
 const UNIT = '년대|년|월|일|쪽|장|절|시간|시|분|초|명|개국|개월|개|권|번째|번|세기|세|살|퍼센트|달러|원|만|억|천|차|회|주|배|가지|편|부|호|층|단계', JOSA = '은|는|가|을|를|의|에|에서|에게|와|과|로|으로|도|까지|부터|이라는|라는|이다';
-const UN = new RegExp(`(?<=\\d) (?=(?:${UNIT})(?![가-힣])|(?:${UNIT})(?:${JOSA}|간|경|쯤|이|만|씩|째)(?![가-힣])|(?:${JOSA})(?![가-힣]))|(?<=[A-Za-z]) (?=(?:${JOSA})(?![가-힣]))|(?<=(?:^|\\s)제) (?=\\d)`, 'g');
+const AFTER_NO = new RegExp(`^(?:(?:${UNIT})(?:${JOSA}|간|경|쯤|이|만|씩|째)?|${JOSA})(?![가-힣])`), AFTER_EN = new RegExp(`^(?:${JOSA})(?![가-힣])`);
+const loose = t => { const o = []; for (let i = t.indexOf(' '); i > 0; i = t.indexOf(' ', i + 1)) { const p = t[i - 1], r = t.slice(i + 1, i + 12); if (/\d/.test(p) ? AFTER_NO.test(r) : /[A-Za-z]/.test(p) ? AFTER_EN.test(r) : p === '제' && /^\d/.test(r) && (i < 2 || /\s/.test(t[i - 2]))) o.push(i); } return o; };
 const drop = (l, is) => { if (!is.length) return; const k = new Set(is); l.t = [...Array(l.t.length).keys()].filter(i => !k.has(i)).map(i => l.t[i]).join(''); l.x = l.x.filter((_, i) => !k.has(i)); };
 function tidy(l) {
-  drop(l, [...l.t.matchAll(UN)].map(m => m.index));
+  drop(l, loose(l.t));
   if (/^([가-힣] +){2,}[가-힣]$/.test(l.t)) drop(l, [...l.t.matchAll(/ /g)].map(m => m.index));       // 머 리 말
 }
 // 쪽이 바뀌며 끊긴 문장을 이을 때 넣을 글자
-export const seam = (a, b) => /[가-힣]$/.test(a) && /^[가-힣]/.test(b) && !/(은|는|을|를|의|에|에서|로|와|과|도|고|며|면|서|지|게|한|할|된|될|하는|있는|없는)$/.test(a) ? '' : ' ';
+// e: 앞줄 끝에 빈칸이 있었는지(1/0). 모르면 조사로 짐작한다
+export const seam = (a, b, e) => !/[가-힣]$/.test(a) || !/^[가-힣]/.test(b) ? ' ' : e !== undefined ? (e ? ' ' : '') : !/(은|는|을|를|의|에|에서|로|와|과|도|고|며|면|서|지|게|한|할|된|될|하는|있는|없는)$/.test(a) ? '' : ' ';
 const key = t => t.replace(/[^가-힣A-Za-z]/g, '');
 
 /* ---------- 한 권 ---------- */
@@ -106,13 +108,13 @@ export class Text {
 
   // 글자가 든 책인지, 통째로 찍은 책인지: 몇 쪽을 골라 본다
   typed() {
-    return this._typed ||= (async () => { const k = Math.min(9, this.n), ps = [...new Set(Array.from({length: k}, (_, i) => 1 + Math.round(i * (this.n - 1) / Math.max(1, k - 1))))], r = await Promise.all(ps.map(q => this.lines(q))); return r.filter(L => !L.scan).length * 2 > r.length; })();
+    return this._typed ||= (async () => { const k = Math.min(9, this.n), ps = [...new Set(Array.from({length: k}, (_, i) => 1 + Math.round(i * (this.n - 1) / Math.max(1, k - 1))))], r = (await Promise.all(ps.map(q => this.lines(q).catch(() => null)))).filter(Boolean); return r.filter(L => !L.scan).length * 2 > r.length; })();
   }
   async drawn(p) {                       // 글자 없는 쪽에 그림이 있는지
     const pg = await this.pdf.getPage(p), f = (await pg.getOperatorList()).fnArray, O = lib.OPS;
     return f.some(x => [O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintImageXObjectRepeat].includes(x)) ? 2 : f.filter(x => x === O.constructPath).length > 12 ? 1 : 0;
   }
-  keep(p, s) { this.mem.set(p, s); this.refit(p, s).catch(() => {}); return s; }
+  async keep(p, s) { this.mem.set(p, s); await this.refit(p, s).catch(() => {}); return s; }
   // 문장 나누는 방식이 바뀌어도 형광펜이 같은 문장을 따라가게 한다
   async refit(p, s) {
     const mv = [];
@@ -123,7 +125,10 @@ export class Text {
     }
     if (!mv.length) return;
     for (const [h] of mv) await remove(h.k);
-    for (const [h, j] of mv) { const {k, u, _d, ...r} = h; await put(`hl:${this.id}:${p}:${j}`, {...r, s: j, t: s[j].t}); }
+    for (const [h, j] of mv) {                 // 한 문장으로 합쳐지면 메모도 합친다
+      const {k, u, _d, ...r} = h, to = `hl:${this.id}:${p}:${j}`, old = get(to), memo = [...new Set([old?.memo, h.memo].filter(Boolean))].join('\n');
+      await put(to, {...r, ...(old && {c: old.c}), s: j, t: s[j].t, memo});
+    }
   }
 
   // 결과: 문장 배열. 그림뿐인 쪽은 pic 표시가 붙은 빈 배열. scan이면 글자 인식이 필요하다는 표시로 null
@@ -134,13 +139,14 @@ export class Text {
     const id = `${this.id}:${p}`, c = await idb.get('text', id);
     if (c?.v === V) return this.keep(p, pic(c.s, c.pic));
     const typed = await this.typed(); if (c?.o && !typed) return this.keep(p, c.s);        // 예전에 읽어 낸 스캔본은 그대로 쓴다
-    const L = await this.lines(p); let s;
+    const L = await this.lines(p).catch(() => null); let s;
+    if (!L) { s = pic([], 1); this.mem.set(p, s); return s; }      // 깨진 쪽
     if (L.scan && typed) {
-      const d = await this.drawn(p);
-      if (L.bad || d && !(d === 1 && L.length)) { s = pic([], 1); this.mem.set(p, s); return s; }
+      const d = await this.drawn(p).catch(() => 2);
+      if (L.bad || d && !(d === 1 && L.length)) { s = pic([], 1); s.raw = true; this.mem.set(p, s); return s; }      // raw: 아직 글자를 읽어 보지 않은 그림
     } else if (L.scan) {
       const n = Math.floor((p - 1) / 20), got = !this.asked.has(n) && (this.asked.add(n), await pullOcr(this.id, n));
-      if (got) for (const [q, v] of Object.entries(got)) { const g = v.pic ? 1 : 0, s = g ? [] : v; this.keep(+q, pic(s, g)); await idb.set('text', `${this.id}:${q}`, {v: V, s, o: 1, pic: g}); }
+      if (got) for (const [q, v] of Object.entries(got)) { const g = v.pic ? 1 : 0, s = g ? [] : v; await this.keep(+q, pic(s, g)); await idb.set('text', `${this.id}:${q}`, {v: V, s, o: 1, pic: g}); }
       return this.mem.get(p) || null;
     }
     s = await this.shape(p, L);
@@ -148,29 +154,32 @@ export class Text {
   }
 
   async shape(p, L, ocr) {
-    const near = ocr ? [] : (await Promise.all([p - 2, p - 1, p + 1, p + 2].map(q => this.lines(q)))).filter(Boolean);
+    const near = ocr ? [] : (await Promise.all([p - 2, p - 1, p + 1, p + 2].map(q => this.lines(q).catch(() => null)))).filter(Boolean);
     const norm = s => s.replace(/[\d\s\-–—|·.]/g, '').slice(0, 40);
     const sizes = {}; for (const l of [...near.flat(), ...L]) { const k = Math.round(l.sz * 500); sizes[k] = (sizes[k] || 0) + l.t.length; }
     const body = +Object.entries(sizes).sort((a, b) => b[1] - a[1])[0]?.[0] / 500 || .015;
     const edge = l => l.y < .11 || l.y > .89;
     const rep = new Set(near.flatMap(q => q.filter(edge).map(l => norm(l.t))).filter(Boolean));
+    const bare = m => m && m.replace(')', ''), refs = new Set(L.flatMap(l => l.ref || []).map(bare)), no = l => bare(l.mark || l.t.match(/^\s*(\d{1,3}\)?|[*†‡]+)(?=[.\s])/)?.[1]);
+    const alien = l => refs.size && /^\d/.test(no(l) || '') && !refs.has(no(l));       // 본문에 없는 번호로 시작하면 각주가 아니라 절 번호나 목록이다
     let foot = false, ref = false;
     const byY = [...L].sort((a, b) => a.y - b.y), topmost = new Set([...byY.slice(0, 2), ...byY.slice(-2)]);
     for (const l of L) {
       const t = l.t.trim();
       if (edge(l) && topmost.has(l) && /^[\-–—\s|·]*(\d{1,4}|[ivxlc]{1,6})[\-–—\s|·]*$/i.test(t)) l.k = 'n';
       else if (edge(l) && !l.mark && topmost.has(l) && norm(t) && rep.has(norm(t))) l.k = 'h';
-      else if (!ocr && l.y > .5 && l.sz < body * .88 && (foot || /^(\d{1,3}[).\s]|[*†‡※]|\[\d+\])/.test(t) || /^\d{1,3}(?=[가-힣A-Z「『“])/.test(t))) { l.k = 'f'; foot = true; }
+      else if (!ocr && l.y > .5 && l.sz < body * .88 && (foot || !alien(l) && (/^(\d{1,3}[).\s]|[*†‡※]|\[\d+\])/.test(t) || /^\d{1,3}(?=[가-힣A-Z「『“])/.test(t)))) { l.k = 'f'; foot = true; }
       else { if (l.sz >= body * .95) foot = false; if (ref) l.k = 'r'; }
       if (/^[\d.\sⅠ-Ⅹ]*(참\s*고\s*문\s*헌|references|bibliography)$/i.test(t)) { ref = true; l.k = 'r'; }
     }
     // 각주 묶음: 표시가 달린 줄부터 쪽 끝까지. 글자가 조금만 작아도, 본문에서 뺀 번호와 짝이 맞으면 같은 크기여도 각주다
     if (!ocr) {
-      const main = L.filter(l => !l.k), refs = new Set(L.flatMap(l => l.ref || [])), no = l => l.mark || l.t.match(/^\s*(\d{1,3}\)?|[*†‡]+)(?=[.\s])/)?.[1];
+      const main = L.filter(l => !l.k), rest = (i, f) => main.slice(i).every(q => q.y >= main[i].y - .01 && f(q));
       const small = l => l.sz < body * .97;
-      let i = main.findIndex((l, i) => { const m = no(l); return i && m && l.y > .25 && (small(l) && (l.mark || refs.has(m) || l.y > .5) || refs.has(m) && (l.mark || l.y > .5)) && main.slice(i).every(q => q.y >= l.y - .01 && (small(l) ? small(q) : q.sz <= body * 1.03)); });
+      let i = main.findIndex((l, i) => i && l.y > .25 && small(l) && no(l) && (refs.has(no(l)) || l.mark && !refs.size && l.y > .5) && rest(i, small));
+      if (i < 0) i = main.findIndex((l, i) => i && l.y > .25 && l.mark && refs.has(no(l)) && rest(i, q => q.sz <= body * 1.03));
       if (i < 0) {                                          // 앞쪽 각주가 넘어온 것
-        const b = (await this.lines(p - 1))?.filter(l => !edge(l)).at(-1); let j = main.length; while (j && small(main[j - 1])) j--;
+        const b = (await this.lines(p - 1).catch(() => null))?.filter(l => !edge(l)).at(-1); let j = main.length; while (j && small(main[j - 1])) j--;
         if (b && j && j < main.length && b.sz < body * .97 && !/[.)\]]$/.test(b.t) && main[j].y - main[j - 1].y > body * 1.9) i = j;
       }
       if (i > 0) for (const l of main.slice(i)) l.k = 'f';
@@ -213,15 +222,16 @@ export class Text {
       const s = {t: q.t.slice(a, b).replace(/\s+/g, ' ').trim(), r: Object.entries(box).map(([li, [x, z]]) => [m(x), m(L[li].y0), m(z - x), m(L[li].h)])};
       if (!s.t) return; if (!i) s.n = 1; if (q.k) s.k = q.k; if (q.big && q.t.length < 80) s.h = 1; out.push(s);
     });
+    const lb = L.filter(l => !l.k).at(-1), ls = out.filter(s => !s.k).at(-1); if (anySp && lb && ls) ls.e = lb.sp ? 1 : 0;
     return out;
   }
 
   /* ---------- 스캔본 글자 인식 ---------- */
-  async recognize(p, onProgress) {
+  async recognize(p, auto) {                // auto: 듣다가 만난 그림 쪽. 글이 넉넉할 때만 글로 본다
     if (this.ocr.has(p)) return this.ocr.get(p);
-    const job = this._ocr(p, onProgress).finally(() => this.ocr.delete(p)); this.ocr.set(p, job); return job;
+    const job = this._ocr(p, auto).finally(() => this.ocr.delete(p)); this.ocr.set(p, job); return job;
   }
-  async _ocr(p) {
+  async _ocr(p, auto) {
     const w = await ocrWorker(), pg = await this.pdf.getPage(p), v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: Math.min(4, 1700 / v1.width)});
     const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
     const g = cv.getContext('2d', {willReadFrequently: true}); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
@@ -240,8 +250,8 @@ export class Text {
     }
     cv.width = cv.height = 0;
     // 표지나 삽화를 글자로 잘못 읽은 것은 버리고 그림으로 보여 준다
-    const no = !len || sure < (p === 1 || len < 60 ? 78 : 55) ? 1 : 0, s = pic(no ? [] : await this.shape(p, L, true), no); this.sure = sure;
-    this.keep(p, s); await idb.set('text', `${this.id}:${p}`, {v: V, s: [...s], o: 1, pic: no}); this.share(Math.floor((p - 1) / 20)); return s;
+    const no = !len || auto && len < 80 || sure < (p === 1 || len < 60 ? 78 : 55) ? 1 : 0, s = pic(no ? [] : await this.shape(p, L, true), no); this.sure = sure;
+    await this.keep(p, s); await idb.set('text', `${this.id}:${p}`, {v: V, s: [...s], o: 1, pic: no}); this.share(Math.floor((p - 1) / 20)); return s;
   }
   share(n) {                             // 인식 결과를 다른 기기와 나눈다
     clearTimeout(this['t' + n]); this['t' + n] = setTimeout(async () => {
