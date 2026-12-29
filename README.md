@@ -5,5 +5,5 @@ PDF·TXT 책을 넣어 읽고, 소리로 듣고, 느낀점을 남기는 개인 �
 - `js/store.js` 기록 저장과 동기화, `js/sync.js` 온라인 저장소(Claude 아티팩트 또는 비공개 GitHub 저장소)
 - `js/text.js` 문장 추출과 스캔본 글자 인식, `js/voice.js` 소리로 읽기, `js/reader.js` 읽기 화면, `js/app.js` 책장·기록·설정
 - 앱 파일을 고치면 `sw.js`의 `V` 값을 올려야 설치된 기기에 새 버전이 전달됩니다.
-- `vendor/`: pdf.js 4.10.38, tesseract.js 5.1.1(낱말 데이터 객체의 이름을 `data`가 아니라 `code`에서 읽도록 한 곳 고침), 한국어 인식 데이터. `fonts/`: 고운바탕, 고운돋움(OFL).
+- `vendor/`: pdf.js 4.10.38, tesseract.js 5.1.1(낱말 데이터 객체의 이름을 `data`가 아니라 `code`에서 읽도록 한 곳 고침), 한국어 인식 데이터. `fonts/`: 고운바탕, 프리텐다드(OFL). `icons/shelves.jpg`: 사용자가 준 서가 사진.
 - 책 파일은 이 저장소에 넣지 마세요. 이 저장소가 공개라면 누구나 받을 수 있습니다.

@@ -7,7 +7,7 @@ import {openReader, isReading} from './reader.js';
 const inClaude = !!window.claude?.use;
 const covers = new Map();
 const ST = {read: '읽는 중', want: '읽을 책', done: '다 읽은 책'};
-const CLOTH = ['#b8452f', '#2d6b86', '#5b3f6b', '#c98a1b', '#39594a', '#8c3a55'];
+const CLOTH = ['#a63a1e', '#1f4a5c', '#4a2f45', '#8a5a1c', '#2f4a40', '#6e2436'];
 const cloth = id => CLOTH[parseInt(id.slice(0, 4), 16) % CLOTH.length];
 const shelves = () => get('cfg:shelves')?.names || [];
 const pct = b => { const p = get('pos:' + b.id); return b.st === 'done' ? 100 : p ? Math.min(100, Math.round((p.p - (p.p < b.pages ? 1 : 0)) / b.pages * 100)) : 0; };
@@ -55,26 +55,13 @@ async function addFiles(fs) {
 /* ---------- 책장 ---------- */
 let F = local.get('filter', 'all'), sort = local.get('sort', 'recent');
 const byName = new Intl.Collator('ko', {numeric: true}).compare;
-function scene() {
-  const h = new Date().getHours(), sky = h < 6 || h >= 20 ? ['#26305e', '#4a4a86'] : h < 8 ? ['#f2a98c', '#fbe0b0'] : h < 17 ? ['#7cc4dd', '#d5edf0'] : ['#e8825c', '#f8cf85'], n = h < 7 || h >= 18, lit = n ? '#ffd873' : '#f7efdc';
-  return `<svg class="scene" viewBox="0 0 640 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true"><defs><linearGradient id="sk" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${sky[0]}"/><stop offset="1" stop-color="${sky[1]}"/></linearGradient><clipPath id="wi"><path d="M250 18h270v212H250z"/></clipPath></defs>
-<g clip-path="url(#wi)"><path fill="url(#sk)" d="M250 18h270v212H250z"/>${n ? '<circle cx="468" cy="62" r="17" fill="#fff3c9"/>' : '<g fill="#fff" opacity=".85"><circle cx="300" cy="72" r="15"/><circle cx="322" cy="64" r="20"/><circle cx="346" cy="74" r="14"/></g>'}
-<path fill="#8a7fa8" opacity=".6" d="M250 160c40-34 78-30 112-8s90-30 158-6v90H250z"/>
-<path fill="#c96b4a" d="M262 168l44-28 44 28z"/><path fill="#f0dcc0" d="M270 168h72v66h-72z"/><path fill="${lit}" d="M282 182h18v20h-18zM312 182h18v20h-18z"/>
-<path fill="#4d6f8c" d="M358 150h70l10 20h-90z"/><path fill="#e3c7a4" d="M356 170h74v64h-74z"/><path fill="${lit}" d="M366 184h22v18h-22zM398 184h22v50h-22z"/><path fill="#d6402f" d="M362 204h30v8h-30z"/>
-<path fill="#7a4d33" d="M471 150h9v84h-9z"/><path fill="#5c8a5a" d="M476 88c34 0 44 28 36 48 12 24-14 40-36 34-24 8-46-10-36-34-10-22 6-48 36-48z"/><path fill="#7ba46f" d="M462 104c14-10 32-4 36 8-12-4-26 0-36-8z"/></g>
-<path fill="none" stroke="#fff8e8" stroke-width="12" d="M250 18h270v212H250z"/><path fill="none" stroke="#fff8e8" stroke-width="7" d="M385 18v212M250 104h270"/><path fill="#e9c98f" d="M232 230h306v12H232z"/><path fill="#c39a5c" d="M232 242h306v5H232z"/>
-<path fill="#d6402f" d="M232 6c46 10 60 60 48 122-6-10-32-14-48-8zM538 6c-46 10-60 60-48 122 6-10 32-14 48-8z"/><path fill="#b23223" d="M232 6c22 24 26 70 14 112l-14 2zM538 6c-22 24-26 70-14 112l14 2z"/><path fill="#8a5a34" d="M220 2h330v7H220z"/>
-<path fill="#3a7a98" d="M556 222h46l-7 46h-32z"/><path fill="#2d6b86" d="M582 222h20l-7 46h-20z"/><path fill="#4f8a57" d="M578 222c-30-14-34-44-26-58 18 8 26 28 26 58zM580 222c-6-36 6-62 24-70 8 26-2 54-24 70z"/><path fill="#6fa866" d="M580 222c12-26 30-34 46-32-4 20-22 32-46 32z"/>
-<path fill="#5b3f6b" d="M268 256h92v12h-92z"/><path fill="#e0a83a" d="M274 244h80v12h-80z"/><path fill="#fff8e8" d="M350 246h5v8h-5zM355 258h5v8h-5z"/>
-<path fill="#fff8e8" d="M428 240h36v18q0 10-10 10h-16q-10 0-10-10z"/><path fill="none" stroke="#fff8e8" stroke-width="5" d="M463 246q13 0 11 8-2 7-12 6"/></svg>`;
-}
 function hero() {
   const b = list('book:').filter(x => x.st === 'read').sort((a, z) => lastRead(z) - lastRead(a))[0], g = get('cfg:goal')?.min ?? 20, m = Math.floor(secs(d => d.k.split(':')[1] === today()) / 60);
   const goal = g ? `<div class="goal"><span>오늘 ${m}분 읽었어요${m >= g ? '. 목표를 채웠어요!' : ` · 목표 ${g}분`}</span><i style="--w:${Math.min(100, m / g * 100)}%"></i></div>` : `<div class="goal"><span>오늘 ${m}분 읽었어요</span></div>`;
-  return `<section class="hero"><h1>서재</h1>${goal}${scene()}<div class="desk">${b ? `<button class="cv now" data-book="${b.id}" aria-label="${esc(b.title)} 정보">${cover(b)}</button>
-<div class="say"><h2>${esc(b.title)}</h2><p>${get('pos:' + b.id)?.p || 1}쪽까지 읽었어요 · ${pct(b)}%</p><div class="row"><button class="b p" data-read="${b.id}">이어 읽기</button><button class="b" data-hear="${b.id}">듣기</button></div></div>`
-    : `<div class="say wide"><h2>${list('book:').length ? '어떤 책부터 읽을까요?' : '첫 책을 들여놓을까요?'}</h2><p>${list('book:').length ? '책장에서 한 권 골라 펼쳐 보세요.' : '핸드폰이나 태블릿에 있는 PDF, TXT 파일을 고르면 책장에 꽂힙니다.'}</p>${list('book:').length ? '' : '<div class="row"><button class="b p" data-add>책 넣기</button></div>'}</div>`}</div></section>`;
+  const any = list('book:').length;
+  return `<section class="hero"><header><h1>서재</h1>${goal}</header><div class="desk">${b ? `<button class="cv cur" data-book="${b.id}" aria-label="${esc(b.title)} 정보">${cover(b)}</button>
+<div class="say"><p>읽던 책</p><h2>${esc(b.title)}</h2>${b.author ? `<p>${esc(b.author)}</p>` : ''}<div class="bar" style="--w:${pct(b)}%"></div><p class="pg">${get('pos:' + b.id)?.p || 1}쪽 / ${b.pages}쪽</p><div class="row"><button class="b p" data-read="${b.id}">이어 읽기</button><button class="b" data-hear="${b.id}">듣기</button></div></div>`
+    : `<div class="say"><h2>${any ? '어떤 책부터 읽을까요?' : '첫 책을 들여놓을까요?'}</h2><p>${any ? '아래 책장에서 한 권 골라 펼쳐 보세요.' : '핸드폰이나 태블릿에 있는 PDF, TXT 파일을 고르면 책장에 꽂힙니다.'}</p>${any ? '' : '<div class="row"><button class="b p" data-add>책 넣기</button></div>'}</div>`}</div></section>`;
 }
 function shelfView() {
   const all = list('book:'), sh = shelves();
@@ -83,7 +70,7 @@ function shelfView() {
   const chip = (k, n) => `<button class="chip" data-f="${esc(k)}" aria-pressed="${F === k}">${esc(n)}</button>`;
   return hero() + `<section class="lib"><div class="lh"><h2>책장</h2><button class="b" data-sort>${sort === 'name' ? '가나다순' : '최근 읽은 순'}</button><button class="b p" data-add>책 넣기</button></div>
 <div class="chips">${chip('all', '전체')}${Object.entries(ST).map(([k, n]) => chip(k, n)).join('')}${sh.map(s => chip(s.id, s.name)).join('')}<button class="chip new" data-shelves>책장 만들기</button></div>
-${bs.length ? `<ul class="shelf">${bs.map(b => { const f = failed.get(b.id); return `<li><button class="cv" data-book="${b.id}" aria-label="${esc(b.title)}">${cover(b)}${b.st === 'done' ? '<em class="stamp">다 읽음</em>' : ''}${hasFile.has(b.id) ? '' : `<em class="away">${f ? '파일 필요' : '가져오는 중'}</em>`}</button><div class="plank"><span>${esc(b.title)}</span><i style="--w:${pct(b)}%"></i></div></li>`; }).join('')}</ul>`
+${bs.length ? `<ul class="shelf">${bs.map(b => { const f = failed.get(b.id); return `<li><button class="cv" data-book="${b.id}" aria-label="${esc(b.title)}">${cover(b)}${hasFile.has(b.id) ? '' : `<em class="away">${f ? '파일 필요' : '가져오는 중'}</em>`}</button><div class="cap"><b>${esc(b.title)}</b><span>${b.st === 'done' ? '다 읽음' : b.st === 'read' ? `읽는 중 ${pct(b)}%` : '읽을 책'}</span>${b.st === 'read' ? `<i class="bar" style="--w:${pct(b)}%"></i>` : ''}</div></li>`; }).join('')}</ul>`
     : `<div class="none"><p>${all.length ? '이 책장은 아직 비어 있어요. 책을 눌러 이 책장에 넣을 수 있어요.' : '빈 책장이에요. 첫 책을 기다리고 있어요.'}</p></div>`}</section>`;
 }
 
@@ -178,18 +165,21 @@ export function review(id, fresh) {
   $('#ri', d).onclick = async () => { save(); saveFile(`${b.title.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60)} 느낀점.png`, await card(b, {...v, stars: get('rev:' + id)?.stars})); };
 }
 async function card(b, r) {
-  await Promise.all(['700 60px Batang2', '40px Batang2', '30px Dodum2', '700 60px BatangK', '40px BatangK', '30px DodumK'].map(f => document.fonts.load(f, '가a'))).catch(() => {});
-  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'), box = (x, y, w, h, f) => { g.fillStyle = f; g.fillRect(x, y, w, h); };
-  box(0, 0, W, H, '#f4d57e'); box(0, H - 150, W, 150, '#c9995a'); box(0, H - 150, W, 14, '#e2bb80'); box(104, 104, 880, 1130, '#00000022'); box(90, 90, 900, 1130, '#fffdf6');
-  g.strokeStyle = '#d6402f'; g.lineWidth = 4; g.strokeRect(118, 118, 844, 1074);
+  await Promise.all(['700 60px Pret', '400 32px Pret', '40px BatangK', '40px Batang2'].map(f => document.fonts.load(f, '가a'))).catch(() => {});
+  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'), F = (w, z) => `${w} ${z}px Pret, sans-serif`;
+  const pic = async src => { const im = new Image(); im.src = src; try { await im.decode(); return im; } catch { return null; } };
+  g.fillStyle = '#140d0a'; g.fillRect(0, 0, W, H);
+  const bg = await pic('icons/shelves.jpg'); if (bg) g.drawImage(bg, 0, -60, W, W * bg.height / bg.width);
+  const gr = g.createLinearGradient(0, 0, 0, 860); gr.addColorStop(0, '#140d0a66'); gr.addColorStop(.55, '#140d0acc'); gr.addColorStop(1, '#140d0a'); g.fillStyle = gr; g.fillRect(0, 0, W, 870);
   const wrap = (t, x, y, w, lh, max) => { let l = '', n = 0; const put = s => { if (n < max) { g.fillText(s, x, y); y += lh; n++; } }; for (const line of String(t).split('\n')) { l = ''; for (const ch of line) { if (g.measureText(l + ch).width > w) { if (n === max - 1) { put(l.slice(0, -1) + '…'); return y; } put(l); l = ch.trim() ? ch : ''; } else l += ch; } put(l); } return y; };
-  g.fillStyle = '#d6402f'; g.font = '30px Dodum2, DodumK, sans-serif'; g.fillText('대출 카드', 160, 185);
-  let y = 270; const src = coverSrc(b.id); if (src) { const im = new Image(); im.src = src; try { await im.decode(); const h = 270, w = Math.min(230, h * im.width / im.height); g.drawImage(im, 920 - w, 160, w, h); } catch {} }
-  g.fillStyle = '#2b2340'; g.font = '700 54px Batang2, BatangK, serif'; y = wrap(b.title, 160, y, src ? 510 : 760, 70, 3);
-  g.font = '32px Dodum2, DodumK, sans-serif'; if (b.author) { g.fillText(b.author, 160, y); y += 50; } if (r.stars) { g.fillStyle = '#d6402f'; g.font = '46px sans-serif'; g.fillText('★'.repeat(r.stars) + '☆'.repeat(5 - r.stars), 160, y + 10); }
-  y = Math.max(y + 80, 520); g.fillStyle = '#2b2340'; g.font = '40px Batang2, BatangK, serif';
-  if (r.feel) y = wrap(r.feel, 160, y, 760, 62, r.quote ? 5 : 9) + 34; if (r.quote && y < 1000) { box(160, y - 40, 6, 20 + 56 * 1, '#d6402f'); g.fillStyle = '#5b3f6b'; g.font = '36px Batang2, BatangK, serif'; wrap(r.quote, 190, y, 730, 56, Math.max(1, Math.floor((1110 - y) / 56))); }
-  g.fillStyle = '#6a6078'; g.font = '30px Dodum2, DodumK, sans-serif'; g.fillText((r.done ? kdate(r.done) + '에 다 읽음 · ' : '') + '서재', 160, 1165);
+  const src = coverSrc(b.id), im = src && await pic(src); if (im) { const h = 390, w = Math.min(270, h * im.width / im.height); g.shadowColor = '#000c'; g.shadowBlur = 50; g.shadowOffsetY = 18; g.drawImage(im, 90, 110, w, h); g.shadowColor = '#0000'; }
+  g.fillStyle = '#fff'; g.font = F(700, 60); let y = wrap(b.title, 90, im ? 600 : 420, 900, 76, 2);
+  g.font = F(400, 32); g.fillStyle = '#c9bab0'; if (b.author) { g.fillText(b.author, 90, y - 8); y += 48; }
+  if (r.stars) { g.font = '44px sans-serif'; g.fillStyle = '#ff8a5c'; g.fillText('★'.repeat(r.stars) + '☆'.repeat(5 - r.stars), 86, y + 8); y += 70; }
+  y += 34; g.fillStyle = '#f7f1ec'; g.font = F(400, 38);
+  if (r.feel) y = wrap(r.feel, 90, y, 900, 60, Math.max(2, Math.floor((1190 - y) / 60) - (r.quote ? 3 : 0))) + 24;
+  if (r.quote && y < 1180) { g.fillStyle = '#c9bab0'; g.font = '36px Batang2, BatangK, serif'; wrap(`“${r.quote}”`, 90, y, 900, 56, Math.max(1, Math.floor((1210 - y) / 56))); }
+  g.fillStyle = '#c9bab0'; g.font = F(400, 28); g.fillText(r.done ? kdate(r.done) + '에 다 읽음' : '', 90, 1280); g.textAlign = 'right'; g.fillStyle = '#fff'; g.font = F(700, 32); g.fillText('서재', 990, 1280);
   return new Promise(ok => c.toBlob(ok, 'image/png'));
 }
 
