@@ -1,18 +1,40 @@
-// 기기에 있는 목소리로 읽기
+// 기기에 있는 목소리나 AI 목소리로 읽기
+import * as ai from './ai.js';
 const SS = window.speechSynthesis;
 export const canSpeak = !!SS && !!window.SpeechSynthesisUtterance;
 let run = 0, watch;
-export const voices = () => canSpeak ? SS.getVoices().filter(v => /^ko/i.test(v.lang)).sort((a, b) => b.localService - a.localService) : [];
+export const voices = () => canSpeak ? SS.getVoices().filter(v => /^ko/i.test(v.lang)).sort((a, b) => fine(b) - fine(a) || b.localService - a.localService) : [];
+const fine = v => navigator.onLine !== false && /natural|neural/i.test(v.name) ? 1 : 0;      // 엣지의 자연스러운 음성을 먼저
+export const isAi = v => !!v?.startsWith('ai:') && ai.ready;
+let au = null, url = null; const HUSH = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQIAAAAAAA==';
+const sound = () => au ||= Object.assign(new Audio(), {preload: 'auto'});
+const tidy = t => t.replace(/[〈〉《》「」『』]/g, ' ').replace(/https?:\/\/\S+/g, '링크');
+const parts = t => chunks(tidy(t), 90).filter(q => /[\p{L}\p{N}]/u.test(q));
+export function prepare(ts, voice) { if (isAi(voice)) ai.prepare(ts.flatMap(parts), ai.index(voice)); }
+function sayAi(text, {voice, rate, gap, busy}, done, fail) {
+  stop(); const me = run, v = ai.index(voice), q = parts(text), a = sound();
+  const next = async () => {
+    if (me !== run) return; const t = q.shift(); if (t === undefined) return gap ? setTimeout(() => me === run && done(), gap) : done();
+    const late = setTimeout(() => me === run && busy?.(true), 250);
+    try {
+      const b = await ai.get(t, v); clearTimeout(late); if (me !== run) return; busy?.(false); if (q[0]) ai.get(q[0], v).catch(() => {});
+      if (url) URL.revokeObjectURL(url); a.src = url = URL.createObjectURL(b); a.preservesPitch = true; a.defaultPlaybackRate = a.playbackRate = rate;
+      a.onended = next; a.onerror = () => me === run && fail('audio'); await a.play();
+    } catch (e) { clearTimeout(late); if (me !== run || e.name === 'AbortError') return; busy?.(false); console.error(e); fail(e.name === 'NotAllowedError' ? 'not-allowed' : 'ai'); }
+  };
+  next();
+}
 export const onVoices = f => canSpeak && SS.addEventListener?.('voiceschanged', f);
 // 긴 문장은 쉼표나 빈칸에서 나눈다(일부 기기는 긴 문장을 읽다가 멈춘다)
 export function chunks(t, max = 140) {
   const out = []; while (t.length > max) { let i = Math.max(t.lastIndexOf(',', max), t.lastIndexOf('、', max)); if (i < 40) i = t.lastIndexOf(' ', max); if (i < 40) i = max; out.push(t.slice(0, i + 1).trim()); t = t.slice(i + 1).trim(); } if (t) out.push(t); return out;
 }
-export function stop() { run++; clearInterval(watch); if (canSpeak) SS.cancel(); }
+export function stop() { run++; clearInterval(watch); if (canSpeak) SS.cancel(); if (au) { au.onended = au.onerror = null; au.pause(); } }
 // 누른 순간에 소리를 열어 둔다(아이패드는 누른 직후에만 소리를 허락한다)
-export function unlock() { if (canSpeak && !SS.speaking) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; SS.speak(u); } }
-export function say(text, {voice, rate = 1, gap = 0}, done, fail) {
-  stop(); const me = run, q = chunks(text.replace(/[〈〉《》「」『』]/g, ' ').replace(/https?:\/\/\S+/g, '링크'));
+export function unlock() { if (ai.ready && !au) { sound().src = HUSH; au.play().catch(() => {}); } if (canSpeak && !SS.speaking) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; SS.speak(u); } }
+export function say(text, {voice, rate = 1, gap = 0, busy}, done, fail) {
+  if (isAi(voice)) return sayAi(text, {voice, rate, gap, busy}, done, fail);
+  stop(); const me = run, q = chunks(tidy(text));
   const next = () => {
     if (me !== run) return; clearInterval(watch);
     const t = q.shift(); if (t === undefined) return done();

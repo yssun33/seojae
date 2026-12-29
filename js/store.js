@@ -157,7 +157,7 @@ export async function deleteBook(id) {
   for (const r of [...R.values()]) if (!r.x && r.k.split(':')[1] === id) await remove(r.k);
   await dropLocal(id);
 }
-export async function dropLocal(id) { hasFile.delete(id); await idb.del('file', id); await idb.delPrefix('text', id + ':'); await idb.del('kv', 'cover:' + id); }
+export async function dropLocal(id) { hasFile.delete(id); await idb.del('file', id); await idb.delPrefix('text', id + ':'); await idb.del('kv', 'cover:' + id); await idb.del('kv', 'heads:' + id); }
 
 /* ---------- 글자 인식 결과: 스무 쪽씩 묶어 나눈다 ---------- */
 export async function pushOcr(id, n, pages) {

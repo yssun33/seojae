@@ -1,10 +1,12 @@
 import {get, list, put, remove, on, idb, fileBlob, local, device, flush, pull} from './store.js';
-import {openPdf, decodeTxt, splitTxt, Text, CH, seam} from './text.js';
+import {openPdf, decodeTxt, splitTxt, Text, CH, seam, V as TV} from './text.js';
 import * as voice from './voice.js';
+import * as ai from './ai.js';
+import {speakable} from './say.js';
 import {$, $$, esc, today, toast, sheet, closeSheet, copy, readerLayer} from './ui.js';
 
 const root = $('#reader'), SEG = 8, HL = ['노랑', '분홍', '하늘', '연두'];
-const DEF = {mode: 'page', flow: 'flip', size: 19, lh: 1.9, font: 'batang', bg: 'white', spread: true, rate: 1, skip: {n: 1, h: 1, f: 1, r: 1}};
+const DEF = {mode: 'page', flow: 'flip', size: 19, lh: 1.9, font: 'batang', bg: 'white', spread: true, rate: 1, skip: {n: 1, h: 1, f: 1, r: 1, e: 1}};
 const mouse = matchMedia('(hover:hover) and (pointer:fine)');       // PC
 let O = null;                                            // 지금 펼친 책
 let S = {...DEF, ...local.get('read', {})}; S.skip = {...DEF.skip, ...S.skip};
@@ -34,7 +36,7 @@ export async function openReader(id, cb = {}) {
   if (cb.hear) play();
 }
 export async function close() {
-  const o = O; if (!o) return; stopPlay(); tick(); savePos(true); O = null; readerLayer(null);
+  const o = O; if (!o) return; stopPlay(); ai.prepare([], 0); tick(); savePos(true); O = null; readerLayer(null);
   root.hidden = true; root.innerHTML = ''; document.body.classList.remove('reading'); lock?.release().catch(() => {}); lock = null;
   o.pdf?.destroy(); o.cb.onclose?.();
 }
@@ -315,14 +317,27 @@ async function speak(p, s, tok, on) {                 // on: 앞 문장에서 �
   }
   if (o.timer?.at && Date.now() > o.timer.at) return sleepNow();
   // 쪽 끝에서 끊긴 문장은 다음 쪽 첫 문장과 이어 읽는다
+  const {text, np, ns} = await unit(o, p, s, t);
+  if (!alive()) return;
+  if (p < o.n) o.text.page(p + 1).then(u => { if ((!u || u.raw) && alive()) o.text.recognize(p + 1, !!u).catch(() => {}); }).catch(() => {});
+  ahead(o, np, ns, alive);
+  o.now = {p, s, e: s}; o.s = s; o.next = [np, ns]; await follow(p, s); if (!alive()) return;
+  voice.say(heard(text), {voice: chosen(o), rate: S.rate, gap: t[s].h ? 250 : 0, busy: b => { if (alive()) $$('[data-a=play]').forEach(e => e.textContent = b ? '준비 중' : '멈춤'); if (b && ai.slow && !o.slow) { o.slow = true; toast('이 기기에서는 AI 목소리를 만드는 데 시간이 걸려 중간에 쉴 수 있어요'); } }}, () => { if (alive()) { o.fails = 0; speak(np, ns, tok, true); } }, err => {
+    if (!alive()) return; pause(); toast(err === 'not-allowed' ? '‘이어 듣기’를 한 번 더 눌러 주세요' : err === 'ai' || err === 'audio' ? 'AI 목소리를 만들지 못했어요. 목소리에서 다른 것을 골라 주세요.' : '소리를 내지 못했어요. 한국어 음성이 설치돼 있는지 확인해 주세요.');
+  });
+}
+const chosen = o => { const a = local.get('voice:' + o.id), b = local.get('voice'); return a?.startsWith('ai:') && !ai.ready ? null : a || b; };
+const heard = t => speakable(t, {foreign: !!S.skip.e});
+async function unit(o, p, s, t) {                        // 한 번에 읽을 만큼과 그다음 자리
   let text = t[s].t, np = p, ns = s + 1; const rest = t.slice(s + 1).every(skip);
   if (rest && p < o.n && !t[s].k && !t[s].h && !/[.!?…。]["'”’)」』]*$/.test(text)) { const u = await o.text.page(p + 1), i = u?.findIndex(q => !skip(q)); if (u && i >= 0 && !u[i].h) { const T = u[i].t; text += seam(text, T, t[s].e) + T; np = p + 1; ns = i + 1; } }
-  if (!alive()) return; if (rest && np === p) { np = p + 1; ns = 0; }
-  if (p < o.n) o.text.page(p + 1).then(u => { if ((!u || u.raw) && alive()) o.text.recognize(p + 1, !!u).catch(() => {}); }).catch(() => {});
-  o.now = {p, s, e: s}; o.s = s; o.next = [np, ns]; await follow(p, s); if (!alive()) return;
-  voice.say(text, {voice: local.get('voice:' + o.id) || local.get('voice'), rate: S.rate, gap: t[s].h ? 250 : 0}, () => { if (alive()) { o.fails = 0; speak(np, ns, tok, true); } }, err => {
-    if (!alive()) return; pause(); toast(err === 'not-allowed' ? '‘이어 듣기’를 한 번 더 눌러 주세요' : '소리를 내지 못했어요. 한국어 음성이 설치돼 있는지 확인해 주세요.');
-  });
+  if (rest && np === p) { np = p + 1; ns = 0; }
+  return {text, np, ns};
+}
+async function ahead(o, p, s, alive) {                   // AI 목소리는 다음 문장들을 미리 만들어 둔다
+  const v = chosen(o); if (!voice.isAi(v)) return; const out = [];
+  try { while (out.length < 4 && p <= o.n) { const t = await o.text.page(p); if (!alive() || !t || t.raw) break; while (s < t.length && skip(t[s])) s++; if (s >= t.length) { p++; s = 0; continue; } const u = await unit(o, p, s, t); out.push(heard(u.text)); p = u.np; s = u.ns; } } catch {}
+  if (alive()) voice.prepare(out, v);
 }
 async function follow(p, s) {
   const o = O, vis = o.mode === 'page' ? (S.flow === 'flip' ? o.ps?.includes(p) : o.p === p) : p >= o.seg[0] && p <= o.seg[1];
@@ -344,15 +359,35 @@ async function outline() {
   const o = O, out = [];
   if (o.txt) o.txt.forEach((ps, i) => ps.forEach(t => { if (CH.test(t)) out.push({t, p: i + 1, d: 0}); }));
   else try { const walk = async (its, d) => { for (const it of its) { try { let x = it.dest; if (typeof x === 'string') x = await o.pdf.getDestination(x); if (x?.[0] != null) out.push({t: it.title, p: (typeof x[0] === 'number' ? x[0] : await o.pdf.getPageIndex(x[0])) + 1, d}); } catch {} if (it.items?.length && d < 3) await walk(it.items, d + 1); } }; await walk(await o.pdf.getOutline() || [], 0); } catch {}
-  o.toc = out;
+  o.toc = out; heads(o).catch(() => {});
+}
+// 본문에서 찾은 제목과 소제목을 목차에 더한다. 한 번 찾으면 적어 둔다
+async function heads(o) {
+  if (o.txt) return; const k = 'heads:' + o.id, old = await idb.get('kv', k); if (old?.v === TV) { o.heads = old.a; return o.onheads?.(); }
+  if (!await o.text.typed()) return; const a = [];
+  for (let p = 1; p <= o.n; p++) {
+    const t = await o.text.page(p).catch(() => null); if (O !== o) return; o.hp = p;
+    t?.forEach((s, i) => { if (!s.h || s.k) return; const z = a.at(-1); if (z?.p === p && z.e === i - 1 && !s.n) { z.t += ' ' + s.t; z.e = i; } else a.push({t: s.t, p, s: i, e: i, h: s.h}); });
+    if (p % 10 === 0) o.onheads?.(p); await new Promise(r => setTimeout(r, 8));
+  }
+  const n = {}; a.forEach(x => n[bare(x.t)] = (n[bare(x.t)] || 0) + 1);      // 쪽마다 되풀이되는 것은 제목이 아니다
+  o.heads = a.filter(x => n[bare(x.t)] < 4).map(({t, p, s, h}) => ({t, p, s, h})); await idb.set('kv', k, {v: TV, a: o.heads}); o.onheads?.();
+}
+const bare = t => t.replace(/[\s\d.,:·\-–—]/g, '').toLowerCase();
+function tocList(o) {
+  const base = o.toc || [], hs = (o.heads || []).filter(h => !base.some(t => Math.abs(t.p - h.p) < 2 && (bare(t.t).includes(bare(h.t)) || bare(h.t).includes(bare(t.t)) && bare(t.t).length > 1)));
+  const all = [...base.map(t => ({...t, s: o.heads?.find(h => h.p === t.p && bare(h.t) === bare(t.t))?.s || 0})), ...hs.map(h => ({...h, sub: h.h === 2}))].sort((a, b) => a.p - b.p || a.s - b.s);
+  let d = -1; for (const t of all) if (t.h) t.d = t.sub ? d + 1 : base.length ? d + 1 : 0, t.sub || base.length || (d = 0); else d = t.d;
+  return all;
 }
 function tocSheet() {
   const o = O, mk = list(`mark:${o.id}:`).sort((a, z) => a.p - z.p), hl = list(`hl:${o.id}:`).sort((a, z) => a.p - z.p || a.s - z.s);
-  const cur = o.toc?.findLast(t => t.p <= o.p);
-  const d = sheet(`<h2>목차</h2>${o.toc?.length ? `<ul class="toc">${o.toc.map(t => `<li><button data-g="${t.p}" style="--d:${t.d}" ${t === cur ? 'aria-current="true"' : ''}><span>${esc(t.t)}</span><small>${t.p}</small></button></li>`).join('')}</ul>` : '<p>이 파일에는 목차 정보가 없어요. 쪽 번호로 옮겨 갈 수 있어요.</p>'}
+  const all = tocList(o), cur = all.findLast(t => t.p < o.p || t.p === o.p && t.s <= Math.max(o.s, o.mode === 'page' ? 1e6 : 0)), find = !o.heads && o.hp ? `<p id="hf">본문에서 소제목을 찾는 중이에요. ${o.hp} / ${o.n}쪽</p>` : '';
+  const d = sheet(`<h2>목차</h2>${find}${all.length ? `<ul class="toc">${all.map(t => `<li><button data-g="${t.p}" data-s="${t.s}" class="${t.sub ? 'sub' : ''}" style="--d:${t.d}" ${t === cur ? 'aria-current="true"' : ''}><span>${esc(t.t)}</span><small>${t.p}</small></button></li>`).join('')}</ul>` : find ? '' : '<p>이 책에서 목차를 찾지 못했어요. 쪽 번호로 옮겨 갈 수 있어요.</p>'}
 <form class="row ed"><input id="gp" type="number" inputmode="numeric" min="1" max="${o.n}" placeholder="1부터 ${o.n}까지" aria-label="쪽 번호"><button class="b p">쪽으로 이동</button></form>
 <h3>책갈피</h3>${mk.length ? `<ul class="toc">${mk.map(m => `<li><button data-g="${m.p}"><span>${esc(m.t || m.p + '쪽')}</span><small>${m.p}</small></button></li>`).join('')}</ul>` : '<p>오른쪽 위 책갈피 모양을 누르면 여기에 모입니다.</p>'}
-${hl.length ? `<h3>밑줄 그은 문장</h3><ul class="hl">${hl.map(h => `<li class="c${+h.c || 0}"><button data-g="${h.p}" data-s="${h.s}">${esc(h.t)}</button>${h.memo ? `<p>${esc(h.memo)}</p>` : ''}<small>${h.p}쪽</small></li>`).join('')}</ul>` : ''}`);
+${hl.length ? `<h3>밑줄 그은 문장</h3><ul class="hl">${hl.map(h => `<li class="c${+h.c || 0}"><button data-g="${h.p}" data-s="${h.s}">${esc(h.t)}</button>${h.memo ? `<p>${esc(h.memo)}</p>` : ''}<small>${h.p}쪽</small></li>`).join('')}</ul>` : ''}`, {onclose: () => { o.onheads = null; }});
+  if (find) o.onheads = p => { if (O !== o || !$('#hf')) return; if (p) $('#hf').textContent = `본문에서 소제목을 찾는 중이에요. ${p} / ${o.n}쪽`; else if (!d.contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') { const y = d.scrollTop; tocSheet(); d.scrollTop = y; } else $('#hf').remove(); };
   const jumpTo = (p, s = 0) => { closeSheet(); O.playing ? play(p, s) : go(p, s); };
   $$('[data-g]', d).forEach(e => e.onclick = () => jumpTo(+e.dataset.g, +(e.dataset.s || 0))); $('form', d).onsubmit = e => { e.preventDefault(); const v = +$('#gp').value; if (v >= 1) jumpTo(Math.min(v, o.n)); };
 }
@@ -363,7 +398,7 @@ function look() {
   const d = sheet(`<h2>보기 설정</h2><h3>넘기는 방식</h3>${seg('flow', [['flip', '좌우로 넘기기'], ['scroll', '위아래로 스크롤']])}<h3>배경</h3>${seg('bg', [['white', '흰 종이'], ['night', '밤']])}<h3>화면이 가로로 넓을 때</h3>${seg('spread', [[true, '두 쪽 펼치기'], [false, '한 쪽만']])}
 ${o.mode === 'text' ? `<h3>글꼴</h3>${seg('font', [['batang', '명조'], ['dodum', '고딕']])}<label>글자 크기 <output>${S.size}</output><input type="range" data-r="size" min="14" max="34" value="${S.size}"></label><label>줄 간격 <output>${S.lh}</output><input type="range" data-r="lh" min="1.4" max="2.6" step="0.1" value="${S.lh}"></label>`
     : `<h3>크기</h3><div class="chips">${Z.map(z => `<button class="chip" data-z="${z}" aria-pressed="${o.zoom === z}">${z === 1 ? '화면에 맞춤' : Math.round(z * 100) + '%'}</button>`).join('')}</div><p>글자 크기와 글꼴은 ‘글자로 보기’에서 바꿀 수 있어요.</p>`}
-<h3>소리로 읽을 때 건너뛰기</h3><div class="chips">${[['n', '쪽 번호'], ['h', '머리말·꼬리말'], ['f', '각주'], ['r', '참고문헌']].map(([k, n]) => `<button class="chip" data-skip="${k}" aria-pressed="${!!S.skip[k]}">${n}</button>`).join('')}</div>
+<h3>소리로 읽을 때 건너뛰기</h3><div class="chips">${[['n', '쪽 번호'], ['h', '머리말·꼬리말'], ['f', '각주'], ['r', '참고문헌'], ['e', '괄호 속 외국어']].map(([k, n]) => `<button class="chip" data-skip="${k}" aria-pressed="${!!S.skip[k]}">${n}</button>`).join('')}</div>
 ${mouse.matches ? `<h3>키보드와 마우스</h3><dl class="keys">${[['← →', '쪽 넘기기'], ['스페이스', '듣기, 멈춤'], ['+ −', '크기 바꾸기'], ['T', '글자로 보기, 원본 보기'], ['B', '책갈피'], ['F', '전체 화면'], ['Esc', '책 닫기'], ['오른쪽 버튼', '문장 메모, 복사']].map(([k, n]) => `<div><dt>${k}</dt><dd>${n}</dd></div>`).join('')}</dl>` : ''}`);
   const re = () => { saveS(); draw(); const y = d.scrollTop; look(); d.scrollTop = y; };
   $$('[data-k]', d).forEach(e => e.onclick = () => { const v = e.dataset.v; S[e.dataset.k] = v === 'true' ? true : v === 'false' ? false : v; re(); });
@@ -371,6 +406,11 @@ ${mouse.matches ? `<h3>키보드와 마우스</h3><dl class="keys">${[['← →'
   let t; $$('[data-r]', d).forEach(e => e.oninput = () => { S[e.dataset.r] = +e.value; e.parentElement.querySelector('output').textContent = e.value; saveS(); clearTimeout(t); t = setTimeout(draw, 200); });
 }
 function again() { if (O.playing && O.now) play(O.now.p, O.now.s); }
+async function getAi() {
+  const show = t => { const b = $('#aig'); if (b) b.textContent = t; }; show('받는 중 0%');
+  try { await ai.install(x => show(`받는 중 ${Math.floor(x * 100)}%`)); if ($('#aig')) act.voice(); toast('AI 목소리를 받았어요. 목소리에서 골라 주세요.'); }
+  catch (e) { console.error(e); show('이어서 받기'); toast(e.name === 'QuotaExceededError' ? '기기에 남은 공간이 부족해요' : 'AI 목소리를 다 받지 못했어요. 인터넷을 확인하고 이어서 받아 주세요.'); }
+}
 const act = {
   close, toc: tocSheet, look, review: () => O.cb.review?.(), prev: () => jump(-1), next: () => jump(1), stop: stopPlay, ocrstop: () => { ocrOff = true; $('#note').innerHTML = '<p>이 쪽까지만 하고 멈출게요…</p>'; },
   hear() { voice.unlock(); play(); }, play() { if (O.playing) pause(); else { voice.unlock(); O.now ? play(O.now.p, O.now.s) : play(); } },
@@ -379,9 +419,12 @@ const act = {
   rate() { const d = sheet(`<h2>읽는 속도</h2><label><output id="ro">${S.rate}배</output><input id="rr" type="range" min="0.5" max="2" step="0.05" value="${S.rate}" aria-label="읽는 속도"></label><div class="chips">${[.8, 1, 1.2, 1.5, 2].map(r => `<button class="chip" data-v="${r}">${r}배</button>`).join('')}</div>`, {onclose: () => { saveS(); if (O) { $('[data-a=rate]').textContent = S.rate + '배'; again(); } }}); const f = v => { S.rate = +v; $('#ro').textContent = v + '배'; $('#rr').value = v; }; $('#rr', d).oninput = e => f(e.target.value); $$('[data-v]', d).forEach(e => e.onclick = () => f(e.dataset.v)); },
   timer() { const d = sheet(`<h2>취침 타이머</h2><div class="chips">${[[15, '15분'], [30, '30분'], [60, '60분'], ['ch', '이 장이 끝나면'], [0, '끄기']].map(([v, n]) => `<button class="chip" data-v="${v}">${n}</button>`).join('')}</div>${O.toc?.length ? '' : '<p>목차가 없는 책은 큰 제목을 만나면 장이 바뀐 것으로 봅니다.</p>'}`); $$('[data-v]', d).forEach(e => e.onclick = () => { const v = e.dataset.v; O.timer = v === 'ch' ? {kind: 'ch'} : +v ? {at: Date.now() + v * 60000} : null; $('[data-a=timer]').textContent = O.timer ? e.textContent : '타이머'; closeSheet(); }); },
   voice() {
-    const vs = voice.voices(), id = O.id, cur = local.get('voice:' + id) || local.get('voice');
-    const d = sheet(`<h2>이 책의 목소리</h2>${vs.length ? `<div class="chips col">${vs.map(v => `<button class="chip" data-v="${esc(v.voiceURI)}" aria-pressed="${cur ? cur === v.voiceURI : v === vs[0]}">${esc(v.name)}</button>`).join('')}</div><p>책마다 다르게 고를 수 있어요. 목소리는 기기마다 달라서 이 기기에만 저장됩니다.</p>` : '<p>이 기기에서 한국어 목소리를 찾지 못했어요. 기기 설정의 글자 읽어주기에서 한국어 음성을 내려받아 주세요.</p>'}`, {onclose: again});
-    if (O.playing) voice.stop(); $$('[data-v]', d).forEach(e => e.onclick = () => { local.set('voice:' + id, e.dataset.v); $$('[data-v]', d).forEach(x => x.setAttribute('aria-pressed', x === e)); voice.say('이 목소리로 책을 읽어 드릴게요.', {voice: e.dataset.v, rate: S.rate}, () => {}, () => {}); });
+    const vs = voice.voices(), o = O, id = o.id, cur = chosen(o), chip = (v, n) => `<button class="chip" data-v="${esc(v)}" aria-pressed="${cur ? cur === v : v === vs[0]?.voiceURI}">${esc(n)}</button>`;
+    const box = !ai.able ? '' : `<h3>AI 목소리</h3>${ai.ready ? `<div class="chips">${ai.NAMES.map((n, i) => chip('ai:' + i, n)).join('')}</div><p>기기 안에서 만들기 때문에 인터넷이 없어도 되고, 책 내용이 밖으로 나가지 않아요.</p><button class="b" id="aix">AI 목소리 지우기</button>` : `<p>기기에 든 목소리보다 자연스러워요. 무료이고, 한 번 받아 두면 인터넷 없이 됩니다. 약 ${ai.SIZE}MB라 와이파이에서 받아 주세요.</p><button class="b p" id="aig">${ai.loading === null ? 'AI 목소리 받기' : `받는 중 ${Math.floor(ai.loading * 100)}%`}</button>`}<h3>기기에 든 목소리</h3>`;
+    const d = sheet(`<h2>목소리</h2>${box}${vs.length ? `<div class="chips col">${vs.map(v => chip(v.voiceURI, v.name)).join('')}</div><p>책마다 다르게 고를 수 있어요. 목소리는 기기마다 달라서 이 기기에만 저장됩니다.</p>` : '<p>이 기기에서 한국어 목소리를 찾지 못했어요. 기기 설정의 글자 읽어주기에서 한국어 음성을 내려받아 주세요.</p>'}`, {onclose: () => { if (O === o) O.playing ? again() : voice.stop(); }});
+    if (O.playing) voice.stop();
+    if ($('#aix', d)) $('#aix', d).onclick = async () => { voice.stop(); await ai.uninstall(); act.voice(); };
+    if ($('#aig', d)) $('#aig', d).onclick = () => { if (ai.loading === null) getAi(); }; $$('[data-v]', d).forEach(e => e.onclick = () => { local.set('voice:' + id, e.dataset.v); local.set('voice', e.dataset.v); voice.unlock(); $$('[data-v]', d).forEach(x => x.setAttribute('aria-pressed', x === e)); voice.say('이 목소리로 책을 읽어 드릴게요.', {voice: e.dataset.v, rate: S.rate, busy: b => { e.style.opacity = b ? .55 : ''; }}, () => {}, x => { if (x === 'ai') toast('AI 목소리를 만들지 못했어요'); }); });
   },
 };
 root.addEventListener('click', e => {

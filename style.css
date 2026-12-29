@@ -86,3 +86,4 @@ body.drag::after{content:"여기에 놓으면 책장에 꽂힙니다";position:f
 #reader .side{position:absolute;z-index:1;left:12px;top:calc(50% - 70px);width:52px;height:64px;padding:0;display:none;place-items:center;color:var(--pi);opacity:.45}#reader .side.r{left:auto;right:12px}#reader.f-flip .side{display:grid}#reader .side:hover{opacity:1;background:#8883}.side svg{width:30px;height:30px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .f-scroll #view{scrollbar-gutter:stable}}
 .cols h4,.flow h4{font-size:1.1em;line-height:1.5;font-weight:700;margin:1.5em 0 .5em;text-align:left;text-indent:0;break-after:avoid;font-family:inherit}
+.toc .sub{font-size:15px;color:#e0d4cc}

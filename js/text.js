@@ -1,7 +1,8 @@
 // PDF·TXT에서 문장을 꺼낸다. 쪽마다 [{t:문장, r:[[x,y,w,h]...] (쪽 크기의 1/1000), k:종류, h:제목(2는 소제목), n:새 문단}]
 // 종류 k: 'h' 머리말·꼬리말, 'n' 쪽 번호, 'f' 각주, 'r' 참고문헌
 import {idb, get, list, put, remove, pushOcr, pullOcr} from './store.js';
-const V = 3, url = p => new URL('../vendor/' + p, import.meta.url).href;
+export const V = 3;
+const url = p => new URL('../vendor/' + p, import.meta.url).href;
 const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let lib; const packs = {};
 const pack = n => packs[n] ||= fetch(url(n)).then(r => r.json());
@@ -13,12 +14,14 @@ class CMaps { async fetch({name}) { const d = (await pack('cmaps.json'))[name]; 
 class Fonts { async fetch({filename}) { const d = (await pack('stdfonts.json'))[filename]; if (!d) throw Error(filename); return un64(d); } }
 
 export async function openPdf(buf) {
-  const L = await pdfjs();
-  const t = L.getDocument({data: new Uint8Array(buf.slice(0)), CMapReaderFactory: CMaps, StandardFontDataFactory: Fonts, cMapUrl: 'x/', standardFontDataUrl: 'x/', useWorkerFetch: false, isEvalSupported: false});
+  const L = await pdfjs(); let t;
+  // 앞 책을 치우는 중이면 잠깐 기다린다. 너무 오래 걸리면 일꾼을 새로 둔다
+  for (let i = 0; ; i++) try { t = load(L, buf); break; } catch (e) { if (i > 60 || !/being destroyed/.test(e.message)) throw e; if (i === 40) { L.GlobalWorkerOptions.workerPort.terminate(); L.GlobalWorkerOptions.workerPort = new Worker(url('pdf.worker.js'), {type: 'module'}); } await new Promise(r => setTimeout(r, 50)); }
   try { return await t.promise; } catch (e) {
     throw Error(e.name === 'PasswordException' ? '암호가 걸린 PDF예요. 암호를 푼 파일로 넣어 주세요.' : 'PDF를 열지 못했어요. 파일이 깨졌을 수 있어요.');
   }
 }
+const load = (L, buf) => L.getDocument({data: new Uint8Array(buf.slice(0)), CMapReaderFactory: CMaps, StandardFontDataFactory: Fonts, cMapUrl: 'x/', standardFontDataUrl: 'x/', useWorkerFetch: false, isEvalSupported: false});
 export function decodeTxt(buf) {
   const u = new Uint8Array(buf);
   if (u[0] === 0xff && u[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
